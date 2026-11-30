@@ -499,15 +499,20 @@ class TestServiceLayer:
         from app.core.twofactor import issue_challenge, purge_expired
         from app.models.entities import LoginChallenge
 
+        # 共享库里可能有别的用例留下的过期挑战（登录流程会产生挑战，
+        # 5 分钟后自然过期）。所以这里**不能用全局计数**做断言 ——
+        # 否则断言的是"全库没有过期挑战"，那是别人的状态，不是本用例的。
+        # 正确做法：只看**自己这条**挑战的生死。
         challenge = issue_challenge(app_db, twofa_user)
         app_db.commit()
-        assert purge_expired(app_db) == 0
+
+        purge_expired(app_db)
         assert (
             app_db.query(LoginChallenge)
             .filter_by(challenge_token=challenge.challenge_token)
             .first()
             is not None
-        )
+        ), "未过期的挑战不应被清理"
 
         app_db.execute(
             LoginChallenge.__table__.update()
@@ -515,7 +520,13 @@ class TestServiceLayer:
             .values(expires_at=datetime.now(UTC) - timedelta(minutes=1))
         )
         app_db.commit()
-        assert purge_expired(app_db) == 1
+        purge_expired(app_db)
+        assert (
+            app_db.query(LoginChallenge)
+            .filter_by(challenge_token=challenge.challenge_token)
+            .first()
+            is None
+        ), "已过期的挑战应被清理"
 
     def test_secret_is_not_stored_in_plaintext(self, app_db, twofa_user) -> None:
         """TOTP 密钥**明文等价于第二把密码** —— 库里不能有明文。"""

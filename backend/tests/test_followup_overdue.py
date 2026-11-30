@@ -417,3 +417,44 @@ class TestEndpoints:
         body = r.json()
         assert "enabled" in body
         assert "running" in body
+
+    def test_scheduler_purges_expired_challenges(self, app_db) -> None:
+        """过期挑战必须被清理 —— 否则这张表只增不减。
+
+        `purge_expired` 原本只有定义、没有调用方。挂到调度器上之后，
+        这里验证这条链路是通的。
+        """
+        from datetime import UTC, datetime, timedelta
+
+        from app.core.db import SessionLocal
+        from app.core.twofactor import issue_challenge
+        from app.models.entities import LoginChallenge, User
+
+        user = app_db.query(User).filter_by(username="admin").first()
+        assert user is not None
+
+        challenge = issue_challenge(app_db, user)
+        app_db.commit()
+
+        # 把它改成过期
+        app_db.execute(
+            LoginChallenge.__table__.update()
+            .where(LoginChallenge.__table__.c.challenge_token == challenge.challenge_token)
+            .values(expires_at=datetime.now(UTC) - timedelta(minutes=1))
+        )
+        app_db.commit()
+
+        # 调度器的清理走自己的会话（SessionLocal），需要能看见 app_db 的提交
+        from app.workers.scheduler import FollowUpScheduler
+
+        sched = FollowUpScheduler(enabled=False)
+        removed = sched.purge_challenges()
+
+        assert removed >= 1
+        with SessionLocal() as check:
+            assert (
+                check.query(LoginChallenge)
+                .filter_by(challenge_token=challenge.challenge_token)
+                .first()
+                is None
+            )

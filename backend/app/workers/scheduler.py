@@ -87,6 +87,31 @@ class FollowUpScheduler:
             db.commit()
             return results
 
+    def purge_challenges(self) -> int:
+        """清理过期的二次验证挑战。
+
+        ## 为什么这件事必须有
+
+        `login_challenges` 表**每次需要 2FA 的登录都会写一行** ——
+        包括验证失败的那次。过期挑战留着无害（验的时候会被拒），
+        但表会**无限增长**：一天几万次登录就是几万行。
+
+        而这个函数原本只有定义、没有调用方 —— 和本项目之前修过的
+        几个缺陷同一个形状：**存在被当成了生效**。
+        它自己写在 docstring 里的话更有说服力：
+        "定期清理是必要的 —— 这张表每天都会写入。"
+
+        挂在扫描器上是因为这个线程本来就在跑，
+        顺手做掉比再拉一个线程便宜。
+        """
+        from app.core.db import SessionLocal
+        from app.core.twofactor import purge_expired
+
+        with SessionLocal() as db:
+            removed = purge_expired(db)
+            db.commit()
+            return removed
+
     def _loop(self) -> None:
         logger.info(
             "followup_scheduler_starting",
@@ -100,6 +125,14 @@ class FollowUpScheduler:
                 self.stats.last_run_at = time.time()
                 if results:
                     logger.info("followup_scheduler_found", count=len(results))
+                # 顺手清理过期的 2FA 挑战（同一线程，省一个）。
+                # 失败不影响扫描 —— 两件事互不相干。
+                try:
+                    removed = self.purge_challenges()
+                    if removed:
+                        logger.info("two_factor_challenges_purged", count=removed)
+                except Exception as exc:
+                    logger.warning("two_factor_purge_failed", error=str(exc))
             except Exception as exc:
                 # 调度器**不能死** —— 死了就再也不会有失访预警，
                 # 而且不会有任何报错（静默失效）。
