@@ -1,0 +1,120 @@
+[build-system]
+requires = ["setuptools>=68", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "dr-screen-backend"
+version = "0.1.0"
+description = "糖尿病视网膜病变 AI 筛查分级系统 · 后端服务"
+readme = "README.md"
+requires-python = ">=3.10"
+license = { text = "Proprietary" }
+authors = [{ name = "DR-Screen Team" }]
+
+dependencies = [
+    "fastapi>=0.110",
+    "uvicorn[standard]>=0.27",
+    "pydantic>=2.6",
+    "pydantic-settings>=2.2",
+    "sqlalchemy>=2.0",
+    "alembic>=1.13",
+    # PostgreSQL 驱动（生产/AutoDL 用）。SQLite 走标准库 sqlite3，无需驱动。
+    "psycopg[binary]>=3.1",
+    "redis>=5.0",
+    "httpx>=0.26",
+    "python-multipart>=0.0.9",
+    "pydicom>=2.4",
+    "numpy>=1.24",
+    "pillow>=10.0",
+    "opencv-python-headless>=4.8",
+    "scipy>=1.11",
+    "python-jose[cryptography]>=3.3",
+    "passlib[bcrypt]>=1.7",
+    "bcrypt<4.1",
+    "jieba>=0.42",
+    "structlog>=24.1",
+    "tenacity>=8.2",
+    "cryptography>=42.0",
+]
+
+[project.optional-dependencies]
+# 深度模型推理（GPU 环境）
+ai = [
+    "torch>=2.1",
+    "torchvision>=0.16",
+    "ultralytics>=8.1",
+    "onnxruntime-gpu>=1.17",
+]
+# 向量化与重排（缺失时 RAG 自动降级为内置 TF-IDF）
+rag = [
+    "sentence-transformers>=2.6",
+    "FlagEmbedding>=1.2",
+]
+# 本地 LLM 服务（OpenAI 兼容端点）
+llm = [
+    "openai>=1.30",
+]
+# 可观测性
+obs = [
+    "prometheus-client>=0.20",
+]
+# 向量存储后端（二选一，缺失时自动降级到内存实现）
+#
+# pgvector 后端走**原生 SQL**（CAST(:vec AS vector)），
+# **不需要** Python 侧的 pgvector 包 —— 真正的前提是数据库里的
+# `vector` 扩展与 kb_vector_entries 表（由迁移 0002 建立）。
+vectors = [
+    # Milvus 2.x 客户端（standalone / Lite / Cloud）
+    "pymilvus>=2.3",
+]
+# 测试
+dev = [
+    "pytest>=8.0",
+    "pytest-asyncio>=0.23",
+    "pytest-cov>=5.0",
+    "ruff>=0.4",
+    "mypy>=1.10",
+    "alembic>=1.13",
+    # 部署配置校验测试用（compose 是 YAML）
+    "pyyaml>=6.0",
+]
+all = [
+    "dr-screen-backend[ai,rag,llm,obs,vectors,dev]",
+]
+
+[tool.setuptools.packages.find]
+include = ["app*"]
+
+[tool.setuptools.package-data]
+app = ["py.typed"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+python_files = ["test_*.py"]
+python_classes = ["Test*"]
+python_functions = ["test_*"]
+addopts = "-q --strict-markers"
+filterwarnings = ["ignore::DeprecationWarning"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py310"
+exclude = [".venv", "node_modules", "__pycache__"]
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "UP", "B", "C4", "SIM"]
+ignore = [
+    "E501",   # 行长由 formatter 控制
+    "B008",   # FastAPI Depends() 是惯用写法
+    "SIM108", # 三元表达式有时反而更难读
+]
+
+[tool.ruff.lint.per-file-ignores]
+"app/api/v1/endpoints/*" = ["B008"]
+"tests/*" = ["B011"]
+
+[tool.mypy]
+python_version = "3.10"
+warn_unused_configs = true
+ignore_missing_imports = true
+plugins = ["pydantic.mypy"]

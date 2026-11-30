@@ -1,0 +1,179 @@
+"""pytest 共享 fixture。
+
+注意：**不要在模块顶层 import app.core.db**。
+环境变量切换（数据库 / 存储根目录 / 知识库根目录）必须发生在
+`app.core.db` 被导入**之前**，否则引擎会用错配置创建，导致测试之间串库。
+因此这里在 conftest 模块层只设置环境变量，所有 app.* 的 import
+一律延迟到 fixture 内部。
+"""
+
+from __future__ import annotations
+
+import os
+import tempfile
+import time
+from collections.abc import Iterator
+from pathlib import Path
+
+import pytest
+
+# ---- 环境变量：必须在导入 app.core.* 之前生效 ----
+_TMP_ROOT = tempfile.mkdtemp(prefix="drscreen-test-")
+os.environ["DR_DATABASE_URL"] = f"sqlite:///{_TMP_ROOT}/test.db"
+os.environ["DR_STORAGE_ROOT"] = _TMP_ROOT
+os.environ["DR_KB_ROOT"] = str(Path(__file__).resolve().parents[2] / "knowledge")
+os.environ["DR_SECRET_KEY"] = "test-secret-key-for-unit-tests-32bytes"
+# 队列命名空间与线上隔离。
+#
+# 测试里提交的任务（很多是 order_id="o1" 这种假数据）不能进到
+# 共享的 `dr:` 队列里 —— 否则跑着的应用实例的 worker 会把它们领走，
+# 报「检查单不存在」，污染真实用例的结果。
+os.environ["DR_QUEUE_NAMESPACE"] = "dr:test"
+
+
+@pytest.fixture(scope="session")
+def client() -> Iterator:
+    """共享的 TestClient（整个测试会话共用一个应用与数据库）。
+
+    建表 + 种子数据只做一次，避免每个测试文件各建一份。
+    schema 由 Alembic 建立（与生产路径一致），而不是 `create_all` ——
+    否则测试永远覆盖不到迁移脚本的问题。
+    """
+    from fastapi.testclient import TestClient
+
+    from app.main import app
+    from app.seed import main as seed_main
+
+    seed_main()
+    with TestClient(app) as c:
+        yield c
+
+
+@pytest.fixture()
+def db_session() -> Iterator:
+    """独立的临时 SQLite 会话（用于模型注册等需要写库的测试）。
+
+    使用**独立引擎**，不与共享的 client 数据库共享，避免用例互相污染。
+    """
+    from sqlalchemy import create_engine
+    from sqlalchemy.orm import sessionmaker
+
+    tmpdir = tempfile.mkdtemp(prefix="drscreen-registry-")
+    engine = create_engine(f"sqlite:///{Path(tmpdir) / 'registry.db'}", future=True)
+    # 用迁移建表（与生产一致）：先在临时库上跑 upgrade head
+    from app.core.migrations import upgrade
+
+    upgrade("head", url=f"sqlite:///{Path(tmpdir) / 'registry.db'}")
+    Session = sessionmaker(bind=engine, autoflush=False, expire_on_commit=False)
+    session = Session()
+    try:
+        yield session
+    finally:
+        session.close()
+        engine.dispose()
+
+
+@pytest.fixture()
+def db(db_session) -> Iterator:
+    """事务级隔离的会话（写库测试用）。
+
+    每个用例结束后回滚，用例之间互不影响。
+    """
+    yield db_session
+    db_session.rollback()
+
+
+def _login(client, username: str, password: str) -> dict:
+    """登录并返回 Authorization 头。
+
+    ## 为什么这里要处理二次验证
+
+    种子数据里 ADMIN 账号是 `must_2fa=True` —— 这是**策略**，
+    意味着管理员登录必须走二次验证。
+
+    而 `/auth/login` 在需要 2FA 时**不会**返回访问令牌
+    （否则跳过第二步就等于没开 2FA）。所以这里必须走完整流程：
+
+        login -> 2fa/setup（拿密钥）-> 2fa/verify（用算出的码换令牌）
+
+    这样测试用的就是**和真实前端完全一样的路径** ——
+    如果这条路径坏了，测试会红，而不是被 fixture 里的后门绕过。
+
+    ## 为什么有一个重试分支
+
+    同一个 30 秒窗口内，**同一账号只能登录一次** ——
+    第二次的码与第一次完全相同，被防重放逻辑拒绝。
+
+    这是防重放的固有代价（见 `app.core.twofactor.verify_code`）。
+    session 级的 `admin_auth` 与 `auditor_auth` 两个 fixture
+    用的**是同一个 admin 账号**，所以会在同一窗口内登录两次。
+
+    重试时必须**重新登录拿新挑战** —— 挑战令牌在验证失败时已被消费
+    （一个挑战只允许一次尝试，这是防暴力破解的设计）。
+    """
+    from app.core.totp import time_counter, totp_at
+
+    for _attempt in range(3):
+        r = client.post("/api/v1/auth/login", json={"username": username, "password": password})
+        assert r.status_code == 200, r.text
+        body = r.json()
+        if body.get("status") != "2fa_required":
+            return {"Authorization": f"Bearer {body['access_token']}"}
+
+        # ---- 二次验证分支 ----
+        challenge = body["challenge_token"]
+        setup = client.post("/api/v1/auth/2fa/setup", json={"challenge_token": challenge})
+        assert setup.status_code == 200, setup.text
+        secret = setup.json()["secret"]
+
+        verify = client.post(
+            "/api/v1/auth/2fa/verify",
+            json={"challenge_token": challenge, "code": totp_at(secret, time_counter())},
+        )
+        if verify.status_code == 200:
+            return {"Authorization": f"Bearer {verify.json()['access_token']}"}
+
+        # 码被判定为重放 -> 等下一个时间步，**重新登录**拿新挑战
+        if "已使用过" not in verify.text:
+            assert False, f"2FA 验证失败: {verify.text}"
+        target = time_counter() + 1
+        while time_counter() < target:
+            time.sleep(0.2)
+
+    raise AssertionError("2FA 登录重试 3 次仍失败")
+
+
+@pytest.fixture(scope="session")
+def auth(client) -> dict:
+    """眼科复核医师。"""
+    return _login(client, "ophth", "ophth123")
+
+
+@pytest.fixture(scope="session")
+def auditor_auth(client) -> dict:
+    """审计员账号 —— 审计相关端点只对 AUDITOR / ADMIN 开放。"""
+    return _login(client, "admin", "admin123")
+
+
+@pytest.fixture(scope="session")
+def tech_auth(client) -> dict:
+    """技师账号 —— 权限最低，用于验证越权被拒。"""
+    return _login(client, "tech", "tech123")
+
+
+@pytest.fixture(scope="session")
+def admin_auth(client) -> dict:
+    """管理员账号 —— 模型注册 / 标定等治理端点用。"""
+    return _login(client, "admin", "admin123")
+
+
+@pytest.fixture(scope="session")
+def keeper_auth(client) -> dict:
+    """知识管理员 —— 知识库录入与发布角色。"""
+    return _login(client, "keeper", "keeper123")
+
+
+@pytest.fixture(scope="session")
+def ophth2_auth(client) -> dict:
+    """第二位眼科医师 —— 双人复核的第二位审批人。"""
+    return _login(client, "ophth2", "ophth123")

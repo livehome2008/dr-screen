@@ -1,0 +1,62 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+.coverage
+htmlcov/
+
+# 数据库（本地开发）
+*.db
+*.sqlite3
+
+# 运行时数据（影像、体检、导出）
+data/images/
+data/exports/
+logs/
+*.log
+
+# 模型权重（不进仓库）
+# 注意：models/manifest.json 是**权重登记表**，必须进仓库（它是可审计配置）。
+# 只排除权重文件本身与占位文件。
+models/*
+!models/manifest.json
+models/**/*.pt
+models/**/*.pth
+models/**/*.onnx
+models/**/*.engine
+*.pt
+*.pth
+*.onnx
+*.engine
+
+# 注册数据集（数据不进仓库，只保留清单）
+datasets/*
+!datasets/manifest.json
+datasets/**/*.jpg
+datasets/**/*.jpeg
+datasets/**/*.png
+datasets/**/*.tif
+datasets/**/*.tiff
+datasets/**/*.dcm
+datasets/**/*.jsonl
+
+# 前端
+node_modules/
+frontend/dist/
+frontend/.vite/
+
+# 环境
+.env
+.env.local
+.env.*.local
+
+# 编辑器 / 系统
+.vscode/
+.idea/
+.DS_Store
+*.swp

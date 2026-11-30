@@ -1,0 +1,21 @@
+html,
+body,
+#root {
+  height: 100%;
+}
+
+body {
+  margin: 0;
+  -webkit-font-smoothing: antialiased;
+}
+
+.ant-table-wrapper {
+  overflow-x: auto;
+}
+
+/* 阅片端一屏三栏在 1440x900 下不横向滚动（FR-7-02） */
+@media (min-width: 1366px) {
+  .ant-layout-content {
+    padding: 12px 16px !important;
+  }
+}

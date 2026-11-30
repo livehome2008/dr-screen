@@ -1,0 +1,7 @@
+{
+  "_comment": "注册数据集清单。datasets[].splits 为 {划分名: 标注 JSONL 相对路径}，划分名限 train/val/test。标注每行一个样本对象。",
+  "_sample_format": "{\"image\": \"train/0001.jpg\", \"eye\": \"R\", \"dr_grade\": 2, \"dme_level\": \"no_suspicion\", \"lesions\": [{\"type\": \"HE\", \"x\": 100, \"y\": 200, \"w\": 8, \"h\": 6}], \"patient_id\": \"p0001\"}",
+  "_leakage_rule": "同一 patient_id 不得出现在多个划分；同一图像内容（sha256）不得重复出现。校验器会把这两项报为 error。",
+  "_how_to_add": "把数据集根目录放在本文件同级（或用绝对路径），填入 datasets 数组。真实评测必须使用经伦理审批、标注双人复核、按患者隔离划分的数据集。",
+  "datasets": []
+}

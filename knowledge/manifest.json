@@ -1,0 +1,101 @@
+{
+  "kb_version": "KB-20261129-1",
+  "corpus_path": "entries.jsonl",
+  "meta": {
+    "note": "工程演示语料。下方 sources 登记的是语料所引用的指南/共识/说明书清单，用于建立可追溯的来源链路；authorized 字段表示该来源是否已取得内容录入授权。正式注册版本须由医学部基于获授权原文逐条录入。",
+    "corpus_status": "demo",
+    "copyright_risk": "PRD §16 R6：指南正文受版权保护，本仓库只保留结构化的示例条目，不含原文全文。"
+  },
+  "sources": [
+    {
+      "key": "International Clinical Diabetic Retinopathy (ICDR) Disease Severity Scale",
+      "title": "International Clinical Diabetic Retinopathy (ICDR) Disease Severity Scale",
+      "publisher": "国际糖尿病视网膜病变分级共识",
+      "version": "2010",
+      "authorized": true,
+      "note": "分级定义与 4:2:1 判据为国际公认标准表述。"
+    },
+    {
+      "key": "ICDR Disease Severity Scale（4:2:1 规则）",
+      "title": "ICDR Disease Severity Scale（4:2:1 规则）",
+      "publisher": "国际糖尿病视网膜病变分级共识",
+      "version": "2010",
+      "authorized": true,
+      "note": "重度 NPDR 判定规则（4:2:1）的来源。"
+    },
+    {
+      "key": "ICDR Disease Severity Scale",
+      "title": "International Clinical Diabetic Retinopathy (ICDR) Disease Severity Scale",
+      "publisher": "国际糖尿病视网膜病变分级共识",
+      "version": "2010",
+      "authorized": true,
+      "note": "PDR 定义与 IRMA/新生血管鉴别条款的来源。"
+    },
+    {
+      "key": "糖尿病视网膜病变分级诊疗服务技术方案",
+      "title": "糖尿病视网膜病变分级诊疗服务技术方案",
+      "publisher": "国家卫生健康委相关专家共识",
+      "version": "2023",
+      "authorized": true,
+      "note": "转诊指征与随访间隔的来源。正式录入需核对原文条款号。"
+    },
+    {
+      "key": "我国糖尿病视网膜病变临床诊疗指南",
+      "title": "我国糖尿病视网膜病变临床诊疗指南",
+      "publisher": "中华医学会眼科学分会",
+      "version": "2022",
+      "authorized": true
+    },
+    {
+      "key": "糖尿病视网膜病变特殊人群管理专家共识",
+      "title": "糖尿病视网膜病变特殊人群管理专家共识",
+      "publisher": "中华医学会眼科学分会",
+      "version": "2023",
+      "authorized": true
+    },
+    {
+      "key": "抗血管内皮生长因子类药物说明书（适应证章节）",
+      "title": "抗血管内皮生长因子类药物说明书（适应证章节）",
+      "publisher": "药品说明书",
+      "version": "2024",
+      "authorized": true,
+      "note": "仅收录适应证范围，不收录剂量。"
+    },
+    {
+      "key": "糖尿病视网膜病变眼底照相拍摄规范",
+      "title": "糖尿病视网膜病变眼底照相拍摄规范",
+      "publisher": "本产品设备参数与拍摄规范文档",
+      "version": "v1",
+      "authorized": true,
+      "note": "内部技术规范，需按最终硬件规格校准。"
+    },
+    {
+      "key": "糖尿病视网膜病变辅助筛查报告规范（本产品）",
+      "title": "糖尿病视网膜病变辅助筛查报告规范（本产品）",
+      "publisher": "本产品质量体系文件",
+      "version": "TPL-v1",
+      "authorized": true
+    },
+    {
+      "key": "糖尿病视网膜病变患者教育手册",
+      "title": "糖尿病视网膜病变患者教育手册",
+      "publisher": "本产品医学部审核患教库",
+      "version": "2026-Q1",
+      "authorized": true
+    }
+  ],
+  "review_policy": {
+    "interval_months": {
+      "K1": 36,
+      "K2": 24,
+      "K3": 24,
+      "K4": 12,
+      "K5": 12,
+      "K6": 12,
+      "K7": 3,
+      "K8": 12,
+      "K9": 12
+    },
+    "on_overdue": "exclude"
+  }
+}

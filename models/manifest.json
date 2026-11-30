@@ -1,0 +1,60 @@
+{
+  "_comment": "权重清单。只有登记在这里的权重才会被加载。path 相对本文件所在目录。sha256 用于完整性校验：不匹配则拒绝加载并回退到启发式实现（见 app/registry/weights.py）。",
+  "_class_map_hint": "检测任务的类别映射：模型原生类别 id -> PRD 病灶类型（MA/HE/EX/SE/IRMA/NV）。未登记的类别 id 会被记入日志告警。",
+  "_how_to_use": "1. 把权重文件放到本目录（detector/ grade/ segment/）。2. 用 `shasum -a 256 <file>` 取 sha256 填入。3. 把 version 改成你的真实版本号。4. 运行 `python -m app.registry weights` 校验。",
+  "_important": "仓库**不附带**权重文件（.gitignore 已排除）。下面登记的条目在权重文件缺失时会显示 problem=file_missing，系统回退到启发式实现。填入真实的 sha256 与 version 后即为正式登记。",
+  "weights": [
+    {
+      "task": "detect",
+      "name": "dr_detector",
+      "version": "v0.1.0",
+      "path": "detector/yolov8x_dr.pt",
+      "framework": "ultralytics",
+      "sha256": "c92d7aa893410128da8184be40307c337edeb99331380837a384afac09bd6ff6",
+      "class_map": {
+        "0": "MA",
+        "1": "HE",
+        "2": "EX",
+        "3": "SE",
+        "4": "IRMA",
+        "5": "NV"
+      },
+      "class_names": {
+        "0": "microaneurysm",
+        "1": "hemorrhage",
+        "2": "hard_exudate",
+        "3": "soft_exudate",
+        "4": "irma",
+        "5": "neovascularization"
+      },
+      "meta": {
+        "imgsz": 1024,
+        "conf": 0.15,
+        "iou": 0.5
+      }
+    },
+    {
+      "task": "grade",
+      "name": "dr_grade",
+      "version": "v0.1.0",
+      "path": "grade/convnext_b_dr_grade.onnx",
+      "framework": "onnx",
+      "sha256": "3c2f3a33e34a246331e9ca65749dc1c790f8bf1b7cd5e884ca88668e4e73d0cf",
+      "meta": {
+        "input_size": 1024,
+        "output": "5-class softmax or 4 ordinal logits"
+      }
+    },
+    {
+      "task": "segment",
+      "name": "dr_segmenter",
+      "version": "v0.1.0",
+      "path": "segment/segformer_b3_dr.onnx",
+      "framework": "onnx",
+      "sha256": "65649c90a2b6730f27695e5662ffc92e8b202f2fcbaded269b1369e827a401de",
+      "meta": {
+        "input_size": 1024
+      }
+    }
+  ]
+}

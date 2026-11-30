@@ -1,0 +1,193 @@
+services:
+  # ---------- 一次性任务：数据库迁移 ----------
+  # schema 迁移由独立的 migrate 服务执行，跑完后 api 才启动。
+  # 分离的理由：多副本 api 同时启动时自动迁移会争抢 DDL 锁；
+  # 独立任务也让"迁移失败"能单独观察、重试。
+  migrate:
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile
+    image: dr-screen/api:0.1.0
+    container_name: dr-screen-migrate
+    restart: "no"
+    env_file:
+      - ../.env
+    environment:
+      DR_ENV: docker
+      DR_DATABASE_URL: postgresql+psycopg://drscreen:drscreen@postgres:5432/dr_screen
+      DR_REDIS_URL: redis://redis:6379/0
+      DR_STORAGE_ROOT: /app/data
+      DR_AUTO_MIGRATE: "always"
+      # 向量存储：pgvector 与业务库同库（迁移 0002 建 kb_vector_entries 表）。
+      # 扩展缺失时自动降级到内存实现，功能不缺失。
+      DR_VECTOR_STORE: "pgvector"
+      DR_VECTOR_DIM: "1024"
+    command: ["python", "-m", "app.migrate", "upgrade", "head"]
+    depends_on:
+      postgres:
+        condition: service_healthy
+    healthcheck:
+      disable: true
+
+  api:
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile
+    image: dr-screen/api:0.1.0
+    container_name: dr-screen-api
+    restart: unless-stopped
+    ports:
+      - "8000:8000"
+    env_file:
+      - ../.env
+    environment:
+      DR_ENV: docker
+      DR_DATABASE_URL: postgresql+psycopg://drscreen:drscreen@postgres:5432/dr_screen
+      DR_REDIS_URL: redis://redis:6379/0
+      DR_STORAGE_ROOT: /app/data
+      # schema 由 migrate 服务管理，api 只校验不修改
+      # 注意：YAML 里裸的 off/yes/no 会被解析成布尔值，必须加引号
+      DR_AUTO_MIGRATE: "off"
+      # 向量存储：与 migrate 服务保持一致
+      DR_VECTOR_STORE: "pgvector"
+      DR_VECTOR_DIM: "1024"
+    volumes:
+      - drscreen-data:/app/data
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_started
+      migrate:
+        condition: service_completed_successfully
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:8000/api/v1/health"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+
+  # ---------- 独立 worker（生产推荐） ----------
+  #
+  # api 进程内也会跑一个 worker（单副本够用），但多副本部署时
+  # **不要**依赖它 —— 每个副本都会轮询同一个队列，虽然 claim 是原子的
+  # 不会重复处理，但任务会被随机分配到某个副本，排查时不好定位。
+  #
+  # 独立 worker 服务的价值：
+  #   - 推理负载与 API 隔离，推理慢不会拖垮接口
+  #   - 可以按队列长度独立扩容
+  #   - 崩溃重启不影响 API
+  worker:
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile
+    image: dr-screen/api:0.1.0
+    container_name: dr-screen-worker
+    restart: unless-stopped
+    env_file:
+      - ../.env
+    environment:
+      DR_ENV: docker
+      DR_DATABASE_URL: postgresql+psycopg://drscreen:drscreen@postgres:5432/dr_screen
+      DR_REDIS_URL: redis://redis:6379/0
+      DR_STORAGE_ROOT: /app/data
+      DR_AUTO_MIGRATE: "off"
+      DR_VECTOR_STORE: "pgvector"
+      DR_VECTOR_DIM: "1024"
+    # **必须与 api 挂同一个卷** —— 影像文件由 api 落盘，
+    # worker 要能读到同一批文件才能推理。漏挂这个卷的表现是
+    # worker 报 "No such file or directory: /app/data/images/..."。
+    volumes:
+      - drscreen-data:/app/data
+    command: ["python", "-m", "app.workers"]
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_started
+      migrate:
+        condition: service_completed_successfully
+    healthcheck:
+      disable: true
+
+  postgres:
+    # 用带 pgvector 的官方镜像：知识库的向量检索与业务数据同库
+    # （DR_VECTOR_STORE=pgvector）。向量表由 alembic 迁移 0002 建。
+    # 若改回 vanilla postgres 镜像，init-pgvector.sh 会优雅跳过
+    # （向量检索退回内存实现，功能不缺失）。
+    image: pgvector/pgvector:pg16
+    container_name: dr-screen-postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: drscreen
+      POSTGRES_PASSWORD: drscreen
+      POSTGRES_DB: dr_screen
+    volumes:
+      - drscreen-pg:/var/lib/postgresql/data
+      - ./init-pgvector.sh:/docker-entrypoint-initdb.d/10-init-pgvector.sh:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U drscreen"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  redis:
+    image: redis:7-alpine
+    container_name: dr-screen-redis
+    restart: unless-stopped
+    command: ["redis-server", "--appendonly", "yes"]
+    # 暴露到宿主机：集成测试与本地调试需要直连 Redis。
+    # 生产环境若 Redis 与本服务同机部署，可去掉端口映射。
+    ports:
+      - "6379:6379"
+    volumes:
+      - drscreen-redis:/data
+
+  minio:
+    image: minio/minio:latest
+    container_name: dr-screen-minio
+    restart: unless-stopped
+    command: server /data --console-address ":9001"
+    environment:
+      MINIO_ROOT_USER: minioadmin
+      MINIO_ROOT_PASSWORD: minioadmin
+    ports:
+      - "9000:9000"
+      - "9001:9001"
+    volumes:
+      - drscreen-minio:/data
+
+  web:
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile.frontend
+    image: dr-screen/web:0.1.0
+    container_name: dr-screen-web
+    restart: unless-stopped
+    ports:
+      - "80:80"
+    depends_on:
+      - api
+
+  prometheus:
+    image: prom/prometheus:latest
+    container_name: dr-screen-prometheus
+    restart: unless-stopped
+    ports:
+      - "9090:9090"
+    volumes:
+      - ./prometheus.yml:/etc/prometheus/prometheus.yml:ro
+
+  grafana:
+    image: grafana/grafana:latest
+    container_name: dr-screen-grafana
+    restart: unless-stopped
+    ports:
+      - "3000:3000"
+    environment:
+      GF_SECURITY_ADMIN_PASSWORD: drscreen
+
+volumes:
+  drscreen-data:
+  drscreen-pg:
+  drscreen-redis:
+  drscreen-minio:

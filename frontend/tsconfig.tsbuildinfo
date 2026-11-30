@@ -1,0 +1,1 @@
+{"root":["./src/app.tsx","./src/api.ts","./src/main.tsx","./src/components/fundusviewer.tsx","./src/pages/capturepage.tsx","./src/pages/knowledgepage.tsx","./src/pages/loginpage.tsx","./src/pages/patient3dpage.tsx","./src/pages/qualitypage.tsx","./src/pages/reviewpage.tsx","./src/pages/worklistpage.tsx","./src/three/eyeball3d.tsx"],"version":"5.9.3"}
