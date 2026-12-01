@@ -44,6 +44,7 @@ import pytest
 from app.kb.cli import (
     build_parser,
     cmd_due,
+    cmd_export,
     cmd_governance,
     cmd_import,
     cmd_manifest,
@@ -173,6 +174,7 @@ class TestParser:
         assert p.parse_args(["due"]).func is cmd_due
         assert p.parse_args(["snapshot"]).func is cmd_snapshot
         assert p.parse_args(["import"]).func is cmd_import
+        assert p.parse_args(["export"]).func is cmd_export
 
     def test_no_command_exits(self):
         with pytest.raises(SystemExit):
@@ -452,6 +454,76 @@ class TestImport:
         cmd_import(None)
         out = json.loads(capsys.readouterr().out)
         assert "复核" in out["note"]
+
+
+# ------------------------------------------------------------------
+# export
+# ------------------------------------------------------------------
+
+
+class TestExport:
+    """导出语料（`import` 的逆操作）。
+
+    ## 关键契约：导出**不含** `status`
+
+    语料文件是**基线**，条目状态由数据库决定。
+    如果把 `status` 一起导出，下次 `import` 时这些条目会被当成
+    "已存在的条目"而**跳过** ——
+    于是"这条到底复核过没有"这个问题被掩盖了。
+    """
+
+    def test_export_writes_jsonl(self, tmp_path, capsys, corpus_file):
+        from app.rag.store import knowledge_index
+
+        knowledge_index.build([])
+        out = tmp_path / "out.jsonl"
+
+        assert cmd_export(_Args(out=out)) == 0
+        report = json.loads(capsys.readouterr().out)
+        assert report["exported"] == 0
+        assert out.exists()
+
+    def test_export_omits_status_field(self, tmp_path, capsys, corpus_file):
+        """导出结果里**不能有** status 字段。"""
+        from app.rag.store import load_entries_jsonl
+
+        load_entries_jsonl(corpus_file)
+        out = tmp_path / "out.jsonl"
+
+        cmd_export(_Args(out=out))
+        rows = [json.loads(line) for line in out.read_text(encoding="utf-8").splitlines() if line]
+        assert rows, "应有导出内容"
+        for row in rows:
+            assert "status" not in row
+            # 内容字段必须在
+            assert row["id"]
+            assert row["content"]
+
+    def test_export_output_can_be_reimported(self, tmp_path, capsys, corpus_file):
+        """导出的文件**能被 import 读回来** —— 往返必须闭合。
+
+        如果导出格式与 import 期望的格式不一致，
+        这个往返会失败（比如多了字段导致校验不过）。
+        """
+        from app.rag.store import load_entries_jsonl
+
+        load_entries_jsonl(corpus_file)
+        out = tmp_path / "out.jsonl"
+        cmd_export(_Args(out=out))
+
+        # 换一个新索引，重新读入导出的文件
+        from app.rag.store import knowledge_index
+
+        knowledge_index.build([])
+        count = load_entries_jsonl(out)
+        assert count == 2
+
+
+class _Args:
+    """`cmd_export` 需要的最小参数对象。"""
+
+    def __init__(self, out: Path) -> None:
+        self.out = out
 
 
 # ------------------------------------------------------------------

@@ -29,7 +29,12 @@ import numpy as np
 
 from app.core.config import settings
 from app.core.logging import get_logger
-from app.imaging.preprocess import PreprocessResult, assign_quadrant
+from app.imaging.preprocess import (
+    MODEL_INPUT_SIZE,
+    PreprocessResult,
+    assign_quadrant,
+    letterbox_for_model,
+)
 from app.registry.weights import WeightEntry, load_manifest, resolve
 
 logger = get_logger(__name__)
@@ -81,6 +86,33 @@ def _resolve_device() -> str:
     return "cpu"
 
 
+def _entry_input_size(entry: WeightEntry | None, *, default: int = MODEL_INPUT_SIZE) -> int:
+    """从**权重清单**读模型输入尺寸。
+
+    ## 为什么要从清单读，而不是硬编码
+
+    `models/manifest.json` 里每个权重都登记了 `meta.imgsz` /
+    `meta.input_size`。但推理代码之前是**写死 1024** 的 ——
+    清单登记的值被忽略。
+
+    后果：换一个输入尺寸不是 1024 的模型（比如 640），
+    要去改**代码**，而改代码不会触发任何检查 ——
+    清单说 640、代码说 1024，两边不一致时**没有任何东西会报错**，
+    只会推理出垃圾结果。
+
+    现在统一从清单读，读不到才回落到默认值。
+    """
+    if entry is None:
+        return default
+    meta = entry.meta or {}
+    raw = meta.get("imgsz") or meta.get("input_size")
+    try:
+        size = int(raw)
+    except (TypeError, ValueError):
+        return default
+    return size if size > 0 else default
+
+
 class Detector:
     """病灶检测适配器：清单登记的检测权重优先，回退到确定性颜色/形态学检测。"""
 
@@ -93,6 +125,10 @@ class Detector:
         self.available = self._entry is not None
         #: 推理运行时依赖就绪（torch + ultralytics）。**权重就绪 != 能跑**
         self.ready = False
+
+    def _input_size(self) -> int:
+        """模型输入尺寸（从权重清单读，不硬编码）。"""
+        return _entry_input_size(self._entry)
 
     def load(self) -> None:
         if not self.available:
@@ -139,8 +175,16 @@ class Detector:
         self, prep: PreprocessResult
     ) -> tuple[list[Lesion], dict[str, Any]]:  # pragma: no cover
         rgb = prep.rgb
+        # imgsz / conf / iou 全部来自权重清单的 meta —— 之前是写死的，
+        # 清单里登记的值被忽略。改模型时改清单即可，不必改代码。
+        meta = (self._entry.meta if self._entry else {}) or {}
         results = self._model.predict(
-            rgb, imgsz=1024, conf=0.15, iou=0.5, verbose=False, device=self.device
+            rgb,
+            imgsz=self._input_size(),
+            conf=float(meta.get("conf", 0.15)),
+            iou=float(meta.get("iou", 0.5)),
+            verbose=False,
+            device=self.device,
         )
         res = results[0]
         names = res.names
@@ -275,6 +319,10 @@ class Grader:
         self.ready = False
         self._sess = None
 
+    def _input_size(self) -> int:
+        """模型输入尺寸（从权重清单读，不硬编码）。"""
+        return _entry_input_size(self._entry)
+
     def load(self) -> None:
         if not self.available:
             logger.info("grader_fallback_heuristic", reason="no_registered_weights")
@@ -325,11 +373,9 @@ class Grader:
         sess = self._sess
         inp = sess.get_inputs()[0]
         rgb = prep.rgb
-        h, w = rgb.shape[:2]
-        scale = 1024 / max(h, w)
-        resized = cv2.resize(rgb, (int(w * scale), int(h * scale)))
-        canvas = np.zeros((1024, 1024, 3), dtype=np.uint8)
-        canvas[: resized.shape[0], : resized.shape[1]] = resized
+        # letterbox（等比缩放 + 补边），与 ultralytics 内部行为一致。
+        # 尺寸来自模型清单，不是硬编码 —— 换模型时不会忘了改这里。
+        canvas = letterbox_for_model(rgb, size=self._input_size())
         blob = (canvas.astype(np.float32) / 255.0).transpose(2, 0, 1)[None]
         logits = sess.run(None, {inp.name: blob})[0][0]
         if logits.size == 5:

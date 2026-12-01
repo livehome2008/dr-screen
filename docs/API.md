@@ -516,19 +516,28 @@ PACS 集成服务的运行状态。**与 `/health` 分开**是因为
     {
       "plan_id": "...",
       "order_id": "...",
+      "order_no": "EX2026...",
       "patient_id": "...",
       "grade": 2,
       "action": "recheck",
       "due_date": "2026-12-15T00:00:00+00:00",
       "days_until_due": 5,
       "overdue": false,
-      "status": "planned"
+      "status": "planned",
+      "message": "[DR-Screen] 随访将于 2026-12-15 到期（还剩 5 天），检查单 EX2026..."
     }
   ]
 }
 ```
 
 按到期时间**从近到远**排 —— 最紧急的排最前面。
+
+> 字段结构与 `POST /followups/scan` 的 `results` **完全一致**
+> （扫描结果只多一个 `notified`）——
+> 两者都由 `app.followup.notify.notify_payload` 产出。
+> 曾经各写一份字段字典，会慢慢漂移（见 ARCHITECTURE.md §13.7）。
+>
+> `message` **不含患者姓名** —— 它会发到手机上，锁屏预览会直接露出内容。
 
 ### `POST /followups/scan`
 

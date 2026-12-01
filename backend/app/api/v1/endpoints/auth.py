@@ -38,7 +38,6 @@ from __future__ import annotations
 from datetime import UTC, datetime
 
 from fastapi import APIRouter, Depends, HTTPException, Request
-from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.api.schemas import (
@@ -54,7 +53,12 @@ from app.api.schemas import (
 from app.audit.service import record_audit
 from app.core.config import settings
 from app.core.db import get_db
-from app.core.security import create_access_token, get_current_user, verify_password
+from app.core.security import (
+    create_access_token,
+    find_user_by_username,
+    get_current_user,
+    verify_password,
+)
 from app.core.twofactor import (
     CHALLENGE_TTL_SECONDS,
     TwoFactorReplayError,
@@ -85,7 +89,7 @@ def login(
     request: Request,
     db: Session = Depends(get_db),
 ) -> TokenResponse | TwoFactorRequiredResponse:
-    user = db.execute(select(User).where(User.username == payload.username)).scalar_one_or_none()
+    user = find_user_by_username(db, payload.username)
     if not user or not verify_password(payload.password, user.hashed_password):
         record_audit(
             db,

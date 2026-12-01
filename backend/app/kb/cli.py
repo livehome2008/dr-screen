@@ -171,6 +171,48 @@ def cmd_import(_args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_export(args: argparse.Namespace) -> int:
+    """把**当前内存索引**导出成 JSONL 语料文件。
+
+    ## 用途
+
+    `import` 的逆操作。正常流程里语料文件是**基线**
+    （由 `python -m app.seed.knowledge_seed` 生成），
+    数据库里已复核发布的条目在启动时**覆盖**同 id 的基线条目。
+
+    这个命令导出的是**合并后的当前状态** —— 也就是
+    "如果现在要重建一个语料文件，应该长什么样"。
+
+    ## 为什么要导出**索引**而不是数据库
+
+    导出数据库会带上 `status`（draft/active 等）——
+    但语料文件是**基线**，加载时一律当作基线处理，
+    状态由数据库决定。导出数据库会把状态写进基线文件，
+    下次 `import` 时这些状态就变成了"已存在的条目"而被跳过，
+    反而掩盖了"这条是否真的复核过"。
+
+    导出索引（= 基线 + 已发布条目的内容，不含状态）就没有这个问题。
+
+    ## 状态字段被剔除
+
+    导出的条目**不含** `status` —— 与 `knowledge_seed` 生成的格式一致。
+    """
+    from pathlib import Path
+
+    from app.rag.store import export_entries_jsonl
+
+    out = Path(args.out)
+    count = export_entries_jsonl(out)
+    _print_json(
+        {
+            "out": str(out),
+            "exported": count,
+            "note": "导出的是当前索引（基线 + 已发布条目内容），不含 status 字段",
+        }
+    )
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(prog="app.kb", description="知识库治理")
     sub = p.add_subparsers(dest="command", required=True)
@@ -181,6 +223,9 @@ def build_parser() -> argparse.ArgumentParser:
     sub.add_parser("due", help="列出到期需复审的条目").set_defaults(func=cmd_due)
     sub.add_parser("snapshot", help="创建知识库版本快照").set_defaults(func=cmd_snapshot)
     sub.add_parser("import", help="把语料导入数据库（草稿态）").set_defaults(func=cmd_import)
+    exp = sub.add_parser("export", help="把当前索引导出成 JSONL 语料文件")
+    exp.add_argument("--out", default="knowledge/entries.jsonl", help="输出路径")
+    exp.set_defaults(func=cmd_export)
     return p
 
 

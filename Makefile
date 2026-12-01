@@ -1,6 +1,6 @@
-.PHONY: help install dev seed knowledge test lint format api web check docker-build docker-up docker-down clean \
+.PHONY: help install dev seed knowledge test ci lint format api web check docker-build docker-up docker-down clean \
 	weights datasets evaluate register promote registry \
-	kb-validate kb-governance kb-due kb-snapshot \
+	kb-validate kb-governance kb-due kb-snapshot kb-export \
 	migrate migrate-status migrate-check migrate-new migrate-downgrade migrate-sql \
 	vectors-status vectors-check vectors-sync vectors-prune test-vector-integration
 
@@ -22,6 +22,9 @@ seed: ## 迁移 schema + 写入种子数据
 
 test: ## 运行后端测试
 	cd backend && .venv/bin/python -m pytest -q
+
+ci: ## 跑全部 CI 守门条件（与 GitHub Actions 同一份）
+	bash scripts/ci.sh
 
 lint: ## 代码检查
 	cd backend && .venv/bin/python -m ruff check app tests
@@ -70,6 +73,9 @@ kb-due: ## 列出到期需复审的知识条目
 
 kb-snapshot: ## 创建知识库版本快照（FR-6-07）
 	cd backend && .venv/bin/python -m app.kb snapshot
+
+kb-export: ## 导出当前索引为语料基线（make kb-export OUT=knowledge/entries.jsonl）
+	cd backend && .venv/bin/python -m app.kb export --out $(or $(OUT),knowledge/entries.jsonl)
 
 # ---------- 数据库迁移（Alembic） ----------
 

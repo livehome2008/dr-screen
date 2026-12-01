@@ -250,6 +250,149 @@ def test_current_model_version_falls_back_when_runtime_not_ready(monkeypatch, tm
     assert registry_service.current_model_version(None) == "heuristic-fallback"
 
 
+# ------------------------------------------------- 输入尺寸来自清单，不硬编码
+
+
+def test_input_size_read_from_manifest_meta(monkeypatch, tmp_path: Path):
+    """输入尺寸必须**从权重清单读**，不能写死在代码里。
+
+    清单里 `meta.imgsz` / `meta.input_size` 登记了什么，
+    推理时用的就是什么。之前代码写死 1024、清单登记的值被忽略 ——
+    两边不一致时没有任何检查会报错，只会推理出垃圾结果。
+    """
+    from app.ai import service as ai_service_mod
+
+    (tmp_path / "w.onnx").write_bytes(b"w")
+    p = _write_manifest(
+        tmp_path,
+        {
+            "weights": [
+                {
+                    "task": "grade",
+                    "path": "w.onnx",
+                    "version": "v1",
+                    "framework": "onnx",
+                    "meta": {"input_size": 640},
+                }
+            ]
+        },
+    )
+    monkeypatch.setattr(
+        ai_service_mod, "resolve", lambda task, mf=None: load_manifest(p).for_task(task)
+    )
+
+    svc = ai_service_mod.AIService()
+    assert svc.grader._input_size() == 640
+
+
+def test_input_size_falls_back_to_default_when_manifest_omits_it(monkeypatch, tmp_path: Path):
+    """清单没登记尺寸 -> 回落到默认值，而不是崩。"""
+    from app.ai import service as ai_service_mod
+
+    (tmp_path / "w.onnx").write_bytes(b"w")
+    p = _write_manifest(
+        tmp_path,
+        {"weights": [{"task": "grade", "path": "w.onnx", "version": "v1", "framework": "onnx"}]},
+    )
+    monkeypatch.setattr(
+        ai_service_mod, "resolve", lambda task, mf=None: load_manifest(p).for_task(task)
+    )
+
+    svc = ai_service_mod.AIService()
+    assert svc.grader._input_size() == ai_service_mod.MODEL_INPUT_SIZE
+
+
+def test_input_size_ignores_invalid_manifest_value(monkeypatch, tmp_path: Path):
+    """清单里写了垃圾值（如 0 或非数字）-> 回落默认值，不崩。"""
+    from app.ai import service as ai_service_mod
+
+    (tmp_path / "w.onnx").write_bytes(b"w")
+    p = _write_manifest(
+        tmp_path,
+        {
+            "weights": [
+                {
+                    "task": "grade",
+                    "path": "w.onnx",
+                    "version": "v1",
+                    "framework": "onnx",
+                    "meta": {"input_size": 0},
+                }
+            ]
+        },
+    )
+    monkeypatch.setattr(
+        ai_service_mod, "resolve", lambda task, mf=None: load_manifest(p).for_task(task)
+    )
+
+    svc = ai_service_mod.AIService()
+    assert svc.grader._input_size() == ai_service_mod.MODEL_INPUT_SIZE
+
+
+def test_detector_imgsz_read_from_manifest_meta(monkeypatch, tmp_path: Path):
+    """检测模型的 imgsz 也从清单读（`meta.imgsz`，与分级任务的键名不同）。"""
+    from app.ai import service as ai_service_mod
+
+    (tmp_path / "w.pt").write_bytes(b"w")
+    p = _write_manifest(
+        tmp_path,
+        {
+            "weights": [
+                {
+                    "task": "detect",
+                    "path": "w.pt",
+                    "version": "v1",
+                    "framework": "ultralytics",
+                    "meta": {"imgsz": 1280},
+                }
+            ]
+        },
+    )
+    monkeypatch.setattr(
+        ai_service_mod, "resolve", lambda task, mf=None: load_manifest(p).for_task(task)
+    )
+
+    svc = ai_service_mod.AIService()
+    assert svc.detector._input_size() == 1280
+
+
+def test_letterbox_preserves_aspect_ratio():
+    """letterbox（等比缩放 + 补边）**不能**变形。
+
+    这是检测模型该用的缩放方式。之前 ONNX 路径里内联写着这段，
+    现在抽成公共函数 —— 顺便钉住"不变形"这个性质。
+    """
+    import numpy as np
+
+    from app.imaging.preprocess import letterbox_for_model
+
+    # 宽 2 倍于高的图（200 宽 x 100 高）
+    src = np.full((100, 200, 3), 255, dtype=np.uint8)
+    out = letterbox_for_model(src, size=256)
+
+    assert out.shape == (256, 256, 3)
+    # 按长边等比缩放 -> 256x128，贴在上方，剩下 128 行是黑边
+    assert out[0, 0].sum() == 765  # 内容区
+    assert out[200, 0].sum() == 0  # 补边区
+    # 若被压扁成 256x256，内容就会铺满整个画布（补边区不会存在）
+    assert out[255, 255].sum() == 0
+
+
+def test_letterbox_handles_tall_images():
+    """高于宽的图 -> 补边在右（内容仍贴左上，与原实现一致）。"""
+    import numpy as np
+
+    from app.imaging.preprocess import letterbox_for_model
+
+    src = np.full((200, 100, 3), 255, dtype=np.uint8)
+    out = letterbox_for_model(src, size=256)
+
+    assert out.shape == (256, 256, 3)
+    # 长边是高 -> 缩放后 128x256，右侧补 128 列黑边
+    assert out[128, 0].sum() == 765
+    assert out[128, 200].sum() == 0
+
+
 # ---------------------------------------------------------------- 数据集
 
 

@@ -635,6 +635,19 @@ knowledge_index = KnowledgeIndex()
 
 # ---------- 持久化 ----------
 def export_entries_jsonl(path: Path) -> int:
+    """把当前索引导出成 JSONL 语料文件，返回导出行数。
+
+    ## 刻意**不含** `status`
+
+    语料文件是**基线**：加载时一律当作基线处理，
+    条目的状态（draft/active）由数据库决定。
+
+    如果把 `status` 一起导出，那么下次 `import` 时
+    这些条目会被当成"已存在的条目"而**跳过** ——
+    于是"这条到底复核过没有"这个问题被掩盖了。
+
+    导出索引（基线 + 已发布条目的内容，不含状态）就没这个问题。
+    """
     path.parent.mkdir(parents=True, exist_ok=True)
     count = 0
     with path.open("w", encoding="utf-8") as f:
@@ -656,7 +669,6 @@ def export_entries_jsonl(path: Path) -> int:
                         "evidence_level": e.evidence_level,
                         "population": e.population,
                         "access_level": e.access_level,
-                        "status": e.status,
                         "tags": e.tags,
                         "extra": e.extra,
                         "next_review_date": e.next_review_date,

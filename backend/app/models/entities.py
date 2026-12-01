@@ -13,10 +13,8 @@
 from __future__ import annotations
 
 import enum
-import hashlib
 import uuid
 from datetime import UTC, datetime
-from typing import Any
 
 from sqlalchemy import (
     JSON,
@@ -616,11 +614,3 @@ class QualityMetric(Base):
     value: Mapped[float] = mapped_column(Float)
     detail: Mapped[dict] = mapped_column(JSON, default=dict)
     measured_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now, index=True)
-
-
-def compute_hash(payload: Any) -> str:
-    import json
-
-    return hashlib.sha256(
-        json.dumps(payload, sort_keys=True, ensure_ascii=False, default=str).encode()
-    ).hexdigest()

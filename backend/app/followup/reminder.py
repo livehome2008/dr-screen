@@ -148,8 +148,17 @@ def run_overdue_scan(
     这是**可被定时调用的完整入口**：扫出到期计划 -> 通知 -> 标记已提醒。
 
     `notify=False` 时只扫不标记 —— 用于只读预览（端点的 dry-run）。
+
+    ## 字段结构与预警清单共用
+
+    每条结果由 `app.followup.notify.notify_payload` 产出 ——
+    与 `GET /followups/overdue` 的清单**同一套结构**，
+    只多一个 `notified` 标志（清单是只读的，没有这个概念）。
+
+    曾经两边各写一份字段字典，结果是清单多了 `grade`/`status`、
+    扫描结果没有 —— 同一个概念两种形状。
     """
-    from app.followup.notify import notify_overdue
+    from app.followup.notify import notify_overdue, notify_payload
 
     items = collect_overdue(db, days_before=days_before, now=now)
     results: list[dict] = []
@@ -161,13 +170,7 @@ def run_overdue_scan(
             mark_reminded(db, plan)
         results.append(
             {
-                "plan_id": plan.id,
-                "order_id": plan.order_id,
-                "patient_id": plan.patient_id,
-                "action": plan.action,
-                "due_date": plan.due_date,
-                "days_until_due": item.days_until_due,
-                "overdue": item.overdue,
+                **notify_payload(item),
                 "notified": notified,
             }
         )

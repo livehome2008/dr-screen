@@ -24,7 +24,6 @@
 
 from __future__ import annotations
 
-import json
 from typing import Any
 
 from sqlalchemy.orm import Session
@@ -145,17 +144,33 @@ def _patient_phone(db: Session, patient_id: str) -> str | None:
 
 
 def notify_payload(item: Any, order_no: str | None = None) -> dict[str, Any]:
-    """结构化的提醒载荷（供前端渲染 / 外部系统消费）。"""
+    """结构化的提醒载荷（供端点与外部系统消费）。
+
+    ## 为什么放在这里而不是端点里
+
+    预警清单（`GET /followups/overdue`）与扫描结果（`POST /followups/scan`）
+    需要**同一套字段结构**。曾经各写一份 ——
+    端点内联一份、这里一份 —— 结果是两边字段会慢慢漂移：
+    端点多了 `grade`/`status`，这里没有。
+
+    现在统一由这里产出，端点只负责组装外层信封。
+
+    ## 刻意不含患者姓名
+
+    与 `build_message` 同一个理由：这份载荷会外发，
+    锁屏预览会直接露出内容。
+    """
     plan = item.plan
     return {
         "plan_id": plan.id,
         "order_id": plan.order_id,
         "order_no": order_no,
         "patient_id": plan.patient_id,
+        "grade": plan.grade,
         "action": plan.action,
         "due_date": plan.due_date.isoformat() if plan.due_date else None,
         "days_until_due": item.days_until_due,
         "overdue": item.overdue,
+        "status": plan.status,
         "message": build_message(item, order_no),
-        "payload": json.dumps({"plan_id": plan.id}, ensure_ascii=False),
     }

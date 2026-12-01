@@ -245,7 +245,13 @@ def followups_overdue(
     这个端点**不标记**已提醒、不发消息 ——
     标记与外发由 `POST /followups/scan`（或后台调度器）负责。
     把两件事分开，是为了让"看清单"不会意外产生副作用。
+
+    ## 字段结构与扫描结果共用
+
+    每条 item 的字段由 `app.followup.notify.notify_payload` 产出 ——
+    清单与扫描结果用**同一套结构**，不会两边慢慢漂移。
     """
+    from app.followup.notify import notify_payload
     from app.followup.reminder import collect_overdue
 
     items = collect_overdue(db, days_before=days_before)
@@ -253,20 +259,7 @@ def followups_overdue(
         "days_before": days_before,
         "count": len(items),
         "overdue_count": sum(1 for i in items if i.overdue),
-        "items": [
-            {
-                "plan_id": i.plan.id,
-                "order_id": i.plan.order_id,
-                "patient_id": i.plan.patient_id,
-                "grade": i.plan.grade,
-                "action": i.plan.action,
-                "due_date": i.plan.due_date,
-                "days_until_due": i.days_until_due,
-                "overdue": i.overdue,
-                "status": i.plan.status,
-            }
-            for i in items
-        ],
+        "items": [notify_payload(i) for i in items],
     }
 
 

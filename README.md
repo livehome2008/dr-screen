@@ -262,7 +262,7 @@ docker compose -f deploy/docker-compose.yml up -d --build
 cd backend && pytest -q
 ```
 
-**1117 通过 + 35 跳过**（跳过的需要 Docker / 外部服务）。
+**1127 通过 + 35 跳过**（跳过的需要 Docker / 外部服务）。
 覆盖：4:2:1 规则三条判据、模型-规则冲突降级、转诊阈值、DME 判定、RAG 红线拒答、命名空间隔离、过期条目过滤、生成层数字白名单与禁用词、模板降级链、审计哈希链篡改检测、状态机非法迁移、3D 球面映射、IQA 缺陷检出、API 端到端、**RBAC 权限矩阵（42 组断言）**，模型注册链路的权重清单校验（sha256 不匹配拒绝加载）、数据集划分泄漏检测、QWK/referable/ECE 指标、上线闸门拦截与状态迁移合法性，以及知识库治理链路的**双人复核拦截、职责分离、内容哈希绑定失效、到期复审排除、快照历史复现**（29 例）。
 
 **合规核心路径（报告 / 签署 / 质控）三个模块均已达 100% 覆盖**：
@@ -299,7 +299,7 @@ cd backend && pytest -q
 | `test_endpoints_orders.py` | 24 | **患者姓名脱敏 / 已签发不可重复复核 / 异步推理 202 + 轮询地址** |
 | `test_endpoints_three.py` | 14 | **3D 水印 / 无诊断输出字段 / 查看留痕** |
 | `test_registry_cli.py` | 28 | **闸门失败退出码 1 / 无权重拒绝注册 / stdout 纯 JSON** |
-| `test_kb_cli.py` | 22 | **校验失败退出码 1 / 导入一律 draft / 不覆盖已发布条目** |
+| `test_kb_cli.py` | 25 | **校验失败退出码 1 / 导入一律 draft / 不覆盖已发布条目 / 导出不含 status / 导出可再导入** |
 | `test_mkdata.py` | 18 | **划分按患者隔离 / 图像唯一 / 同 seed 可复现 / 生成的数据集能过自己的校验器** |
 
 补测过程发现并修复了多个真 bug（详见
@@ -372,13 +372,25 @@ cd backend
 python -m app.kb validate     # 语料与治理清单一致性（未授权来源 / 元数据 / 复审日）
 python -m app.kb governance   # 数据库侧治理现状
 python -m app.kb due          # 到期需复审的条目
+python -m app.kb export --out knowledge/entries.jsonl   # 导出当前索引为语料基线
 ```
 
 `validate` 退出码非 0 表示校验未通过，可直接挂 CI。
 
+> `export` 是 `import` 的逆操作：导出**当前索引**（基线 + 已发布条目内容），
+> 用于重建语料基线。导出结果**不含 `status`** ——
+> 状态由数据库决定，写进基线会让下次 `import` 跳过复核。
+
 ### 8.2 持续集成
 
-`.github/workflows/ci.yml` 在每次 push / PR 上跑六道守门：
+守门条件写在 **`scripts/ci.sh`** 里 —— 流水线与本地跑的是同一份代码：
+
+```bash
+bash scripts/ci.sh     # 本地跑一遍，与 CI 完全同样的结论
+```
+
+`.github/workflows/ci.yml` 在每次 push / PR 上调用它，另有向量库集成测试
+（需 Docker，只在手动触发或打 tag 时跑）与前端 job。
 
 | 守门条件 | 拦住什么 |
 |---|---|
@@ -394,6 +406,15 @@ python -m app.kb due          # 到期需复审的条目
 
 > 漂移检测必须**先 `migrate upgrade` 再 `migrate check`** ——
 > 否则在全新 checkout 上是拿模型跟**空库**比，会报一堆假漂移。
+
+#### 为什么守门条件不直接写在 YAML 里
+
+YAML 里的命令散在各处，改一处忘另一处很常见；
+而且 **YAML 本身跑不了** —— 开发者想验证"我这次提交会不会红"，
+只能推上去等 CI 反馈，或者在本地手动敲六条命令（很容易漏）。
+
+抽成 `scripts/ci.sh` 后：流水线只调用这一个入口，
+本地 `bash scripts/ci.sh` 得到**同样的结论**。
 
 向量库集成测试（pgvector / Milvus）需要真实服务，
 **默认不在每次 push 上跑**（太慢且容易因网络抖动误红），

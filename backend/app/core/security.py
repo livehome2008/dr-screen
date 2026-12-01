@@ -8,7 +8,7 @@ import os
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
-from fastapi import Depends, HTTPException, Request, status
+from fastapi import Depends, HTTPException, status
 from fastapi.security import OAuth2PasswordBearer
 from jose import JWTError, jwt
 from passlib.context import CryptContext
@@ -312,12 +312,10 @@ def mask_name(name: str | None) -> str:
     return name[0] + "*" * (len(name) - 2) + name[-1]
 
 
-def current_request_actor(request: Request) -> tuple[str | None, str | None, str | None]:
-    user: User | None = getattr(request.state, "user", None)
-    if user is None:
-        return None, None, None
-    return user.id, user.role.value, user.org_id
-
-
 def find_user_by_username(db: Session, username: str) -> User | None:
+    """按用户名查用户。
+
+    登录流程按用户名取用户 —— 抽出来是为了让"怎么查用户"
+    只有一处定义（此前 `auth.py` 里内联着同样的查询）。
+    """
     return db.execute(select(User).where(User.username == username)).scalar_one_or_none()

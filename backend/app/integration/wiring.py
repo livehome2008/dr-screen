@@ -23,7 +23,6 @@
 
 from __future__ import annotations
 
-from datetime import UTC, datetime
 from typing import Any
 
 from sqlalchemy import select
@@ -491,8 +490,3 @@ def build_cstore_business_handler(*, org_id: str | None = None):
 
     ctx = CStoreContext(storage_root=_storage_root(), on_image=_on_image)
     return build_cstore_handler(ctx)
-
-
-def utcnow_iso() -> str:
-    """当前 UTC 时间（ISO 格式）—— 供外部系统记录接收时刻。"""
-    return datetime.now(UTC).isoformat()

@@ -380,6 +380,33 @@ class TestEndpoints:
         assert body["count"] >= 1
         assert any(i["plan_id"] == plan.id for i in body["items"])
 
+    def test_overdue_and_scan_share_the_same_item_shape(
+        self, client, admin_auth, plan_factory
+    ) -> None:
+        """预警清单与扫描结果**必须是同一套字段结构**。
+
+        曾经两边各写一份字段字典：清单多了 `grade`/`status`，
+        扫描结果没有。同一个概念两种形状 —— 消费方要写两套解析。
+
+        现在两者都由 `notify_payload` 产出，扫描结果只多一个
+        `notified`（清单是只读的，没有这个概念）。
+        """
+        plan_factory(days=7)
+        listing = client.get("/api/v1/followups/overdue", headers=admin_auth).json()
+        scan = client.post("/api/v1/followups/scan", headers=admin_auth).json()
+
+        assert listing["items"], "清单不应为空"
+        assert scan["results"], "扫描结果不应为空"
+
+        list_keys = set(listing["items"][0])
+        scan_keys = set(scan["results"][0])
+
+        assert list_keys == scan_keys - {"notified"}
+        # 关键字段必须在两边都在
+        for key in ("plan_id", "order_id", "patient_id", "days_until_due", "overdue", "status"):
+            assert key in list_keys, f"清单缺少 {key}"
+            assert key in scan_keys, f"扫描结果缺少 {key}"
+
     def test_overdue_endpoint_is_read_only(self, client, admin_auth, plan_factory) -> None:
         """看清单**不应**产生副作用（不标记已提醒）。"""
         plan = plan_factory(days=7)

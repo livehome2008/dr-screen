@@ -328,12 +328,62 @@ def assign_quadrant(
 
 
 def resize_for_model(rgb: np.ndarray, size: int = MODEL_INPUT_SIZE) -> np.ndarray:
+    """缩放到模型输入尺寸（**等比拉伸，会变形**）。
+
+    ## 为什么不推荐用它
+
+    这是**压扁**（squash）缩放：宽高比被强行改变。
+    对**分类**模型无所谓，对**检测**模型是错的 ——
+    病灶会变形，框的位置与置信度都会偏。
+
+    检测模型要用 **letterbox**（等比缩放 + 补边），
+    推理链路里已经是这么做的：
+    - ultralytics：`predict(imgsz=...)` 内部自己做 letterbox
+    - ONNX 路径：`app.ai.service` 手工做 letterbox
+
+    ## 那为什么还留着
+
+    因为它是**公开 API**，外部调用方可能已在用；
+    而且"压扁缩放"在某些非检测场景（对齐、贴图）确实需要。
+
+    但它**不是**推理链路用的那个 —— 这一点很容易看错。
+    """
     if cv2 is not None:
         interp = cv2.INTER_AREA if rgb.shape[0] > size else cv2.INTER_CUBIC
         return cv2.resize(rgb, (size, size), interpolation=interp)
     from PIL import Image
 
     return np.array(Image.fromarray(rgb).resize((size, size), Image.BICUBIC))
+
+
+def letterbox_for_model(rgb: np.ndarray, size: int = MODEL_INPUT_SIZE) -> np.ndarray:
+    """等比缩放 + 补边到模型输入尺寸（**不变形**）。
+
+    这是**检测模型**该用的缩放方式：
+    先按长边等比缩放，再补黑边到正方形。
+    病灶的形状与相对位置都保持不变。
+
+    之前 ONNX 推理路径里是**内联**写着这段逻辑的，
+    与 ultralytics 内部的 letterbox 行为一致。
+    抽出来是为了让"推理前该怎么做"只有一处定义。
+
+    ## 补边位置
+
+    内容**贴左上角**，黑边补在右侧与下方。
+    （ultralytics 内部是居中补边；这里保持与原实现一致，
+    避免改了行为却没有对应的回归验证。）
+
+    居中与否不影响检测结果 —— 边界框会一起偏移，
+    而这个偏移在下游是按比例还原的。
+    """
+    import cv2 as _cv2
+
+    h, w = rgb.shape[:2]
+    scale = size / max(h, w)
+    resized = _cv2.resize(rgb, (int(w * scale), int(h * scale)))
+    canvas = np.zeros((size, size, 3), dtype=np.uint8)
+    canvas[: resized.shape[0], : resized.shape[1]] = resized
+    return canvas
 
 
 def preprocess_image(path: str | Path) -> PreprocessResult:
