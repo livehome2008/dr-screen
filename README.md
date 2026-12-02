@@ -66,6 +66,48 @@ dr_screen/
 
 ## 3. 快速开始（本地 macOS / Linux 均可）
 
+### 3.1 一条命令起停（推荐）
+
+```bash
+bash scripts/start.sh          # 起：后端 8000 + 前端 5173，自动等健康检查通过
+bash scripts/stop.sh           # 停：两个都停干净，端口一定释放
+```
+
+等价的 Make 目标：`make start` / `make stop`。
+
+Docker 全套（生产 / 院内）：
+
+```bash
+bash scripts/start.sh docker   # 或 make start-docker
+bash scripts/stop.sh docker    # 或 make stop-docker
+```
+
+| 脚本 | 做什么 |
+|---|---|
+| `scripts/start.sh local` | 跑数据库迁移 → **写种子数据** → 拉起 uvicorn → 轮询 `/api/v1/health` 直到通过 → 校验数据库连接 → 拉起 Vite → **验证前端代理能到达 API** |
+| `scripts/start.sh docker` | `docker compose up -d --build` → 轮询健康检查 → 打印各服务地址 |
+| `scripts/stop.sh local` | 按 PID 文件停 → 兜底按端口清残留 → **验证端口真的空了** |
+| `scripts/stop.sh docker` | `docker compose stop`（`--clean` 才 `down`，数据卷保留） |
+
+几个刻意做的选择：
+
+- **「启动成功」= 可验证的状态**，不是「进程起来了」。
+  进程起来但 schema 落后、种子数据没写、知识库是空的、代理指错 ——
+  这四种情况**进程都在跑、健康检查也可能全绿**，但服务不能用。
+  所以脚本把每一种都变成一个显式的检查步骤。
+- **端口冲突会报出占用者**（`lsof`），并提示可能是 Docker 里的服务还开着。
+- **本地模式会自动修正容器遗留的 `.env`**：`.env` 里常是
+  `DR_DATABASE_URL=...@postgres:5432`、`DR_STORAGE_ROOT=/app/data` ——
+  这些在本机不可用（`/app` 在 macOS 上是只读挂载点），
+  照抄会得到看不懂的 `Read-only file system: '/app'`。
+  脚本会换成本地值并**明确告知**。
+- **停止要停干净**：uvicorn `--reload` 的子进程可能不在同一进程组里，
+  变成孤儿继续占端口。所以停完会**按端口再清一次**并验证端口为空。
+- 端口与 PID 记在 `.run/` 下，所以起在非默认端口（比如 8000 被 Docker 占了）
+  也能被正确停止。
+
+### 3.2 手动启动（想逐步来时）
+
 ```bash
 cd backend
 python3 -m venv .venv && source .venv/bin/activate
@@ -82,7 +124,7 @@ uvicorn app.main:app --reload --port 8000
 
 ```bash
 cd frontend
-npm install && npm run dev     # http://127.0.0.1:5173
+npm install && npm run dev     # http://localhost:5173
 ```
 
 默认账号（`python -m app.seed` 输出完整列表）：

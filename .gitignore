@@ -13,12 +13,20 @@ htmlcov/
 # 数据库（本地开发）
 *.db
 *.sqlite3
+# SQLite 的 WAL 旁路文件（-wal / -shm）也会被创建
+*.db-wal
+*.db-shm
+*.sqlite3-wal
+*.sqlite3-shm
 
 # 运行时数据（影像、体检、导出）
 data/images/
 data/exports/
 logs/
 *.log
+
+# 启停脚本的运行时状态（PID 文件）
+.run/
 
 # 模型权重（不进仓库）
 # 注意：models/manifest.json 是**权重登记表**，必须进仓库（它是可审计配置）。

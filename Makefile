@@ -1,4 +1,4 @@
-.PHONY: help install dev seed knowledge test ci lint format api web check docker-build docker-up docker-down clean \
+.PHONY: help install dev seed knowledge test ci start start-docker stop stop-docker lint format api web check docker-build docker-up docker-down clean \
 	weights datasets evaluate register promote registry \
 	kb-validate kb-governance kb-due kb-snapshot kb-export \
 	migrate migrate-status migrate-check migrate-new migrate-downgrade migrate-sql \
@@ -25,6 +25,18 @@ test: ## 运行后端测试
 
 ci: ## 跑全部 CI 守门条件（与 GitHub Actions 同一份）
 	bash scripts/ci.sh
+
+start: ## 启动本地服务（后端 8000 + 前端 5173）
+	bash scripts/start.sh local
+
+start-docker: ## 启动 Docker Compose 全套（生产/院内）
+	bash scripts/start.sh docker
+
+stop: ## 停止本地服务
+	bash scripts/stop.sh local
+
+stop-docker: ## 停止 Docker Compose 全套
+	bash scripts/stop.sh docker
 
 lint: ## 代码检查
 	cd backend && .venv/bin/python -m ruff check app tests

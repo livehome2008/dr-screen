@@ -166,6 +166,14 @@ AutoDL 的 6006 端口映射到本机 6006，因此在 AutoDL 控制台把 **600
 nohup python deploy/autodl_deploy.py serve --port 8000 > logs/api.log 2>&1 &
 ```
 
+> 也可以用统一脚本（走的是本地模式，不会碰 Docker）：
+> ```bash
+> bash scripts/start.sh local --no-frontend
+> bash scripts/stop.sh local
+> ```
+> 脚本会先跑迁移再拉起服务，并**等健康检查通过**才返回 ——
+> 比 `nohup ... &` 多一层"起没起来"的确认。
+
 ### A.6 启动本地 LLM（可选，RAG 生成质量）
 
 ```bash
@@ -216,8 +224,25 @@ tar czf dr_backup_$(date +%F).tar.gz data/ knowledge/ .env
 ```bash
 cp .env.example .env
 # 必改：DR_SECRET_KEY、postgres 密码、DR_HL7_FACILITY
-docker compose -f deploy/docker-compose.yml up -d --build
+bash scripts/start.sh docker    # 或 make start-docker
+```
+
+等价于 `docker compose -f deploy/docker-compose.yml up -d --build`，
+但额外会**等健康检查通过**再返回，并打印各服务地址。
+
+服务状态与日志：
+
+```bash
 docker compose -f deploy/docker-compose.yml ps
+docker compose -f deploy/docker-compose.yml logs --tail=50 api
+```
+
+停止：
+
+```bash
+bash scripts/stop.sh docker     # 或 make stop-docker
+# 加 --clean 会连容器与网络一起移除（具名数据卷仍保留）
+bash scripts/stop.sh docker --clean
 ```
 
 访问：
