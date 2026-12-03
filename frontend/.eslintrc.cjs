@@ -16,12 +16,19 @@ module.exports = {
     'react/react-in-jsx-scope': 'off',
     'react/prop-types': 'off',
     // 未使用的变量：前缀下划线表示"故意不用"
+    // 注意：这里必须是 'error' 而不是 'warn' —— ESLint 对 warning 返回退出码 0，
+    // CI 门禁（npm run lint || fail）就拦不住未使用变量了。
+    // TS 侧也开了 noUnusedLocals/noUnusedParameters 兜底。
     '@typescript-eslint/no-unused-vars': [
-      'warn',
+      'error',
       { argsIgnorePattern: '^_', varsIgnorePattern: '^_' },
     ],
     // any 在这个项目里是常见的（API 响应未建模），警告而非报错
     '@typescript-eslint/no-explicit-any': 'off',
+    // React Hook 依赖数组：warn 级同样拦不住 CI 门禁。
+    // 依赖写全会导致 stale closure —— 在阅片场景里可能显示过期的检查数据，
+    // 所以升级为 error 硬失败。
+    'react-hooks/exhaustive-deps': 'error',
   },
   ignorePatterns: ['dist', 'node_modules', '.vite'],
   overrides: [
