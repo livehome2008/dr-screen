@@ -48,7 +48,16 @@ jobs:
   backend:
     name: 后端 CI
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    # 超时预算：60 分钟。
+    #
+    # 为什么不是 30：全量 pytest 在 GitHub 托管 runner（2 核）上要跑
+    # **29 分钟以上**（本地 Mac 约 16 分钟），30 分钟的预算只差十几秒就超时
+    # —— 实测 run #47134002870 在 29 分 41 秒处被 `timeout-minutes` 砍掉，
+    # 测试跑到 73% 却报「cancelled」，看起来像失败，其实是被超时杀的。
+    #
+    # CI 慢于本地是正常的：托管 runner 只有 2 vCPU，而开发机是 8+ 核。
+    # 留足余量，别让守门条件变成随机炸弹。
+    timeout-minutes: 60
 
     steps:
       - uses: actions/checkout@v4
@@ -76,7 +85,9 @@ jobs:
 
       - name: 单元与集成测试
         working-directory: backend
-        run: python -m pytest -q --tb=short
+        # `--durations=15` 把最慢的 15 条用例打出来 —— CI 上比本地慢，
+        # 真出问题时得能一眼看出是哪条在拖时间，而不是干等半小时。
+        run: python -m pytest -q --tb=short --durations=15
 
       - name: 迁移漂移检测（模型 vs 迁移）
         working-directory: backend
