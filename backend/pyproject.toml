@@ -24,6 +24,11 @@ dependencies = [
     "httpx>=0.26",
     "python-multipart>=0.0.9",
     "pydicom>=2.4",
+    # DICOM C-STORE / C-FIND（对接 PACS 与设备上传影像）。
+    # 代码里是**延迟导入**（`main.py` 在 PACS 服务器启动失败时降级不阻断），
+    # 但它承载的是「影像进系统」的主入口 —— 缺了它整个阅片链路就是空的，
+    # 所以放在核心依赖里，而不是可选组。
+    "pynetdicom>=3.0",
     "numpy>=1.24",
     "pillow>=10.0",
     "opencv-python-headless>=4.8",

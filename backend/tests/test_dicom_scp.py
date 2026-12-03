@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import contextlib
 import hashlib
+import importlib.util
 import time
 from pathlib import Path
 
@@ -37,6 +38,13 @@ from app.integration.scp import (
 )
 
 pytest.importorskip("pydicom")
+
+# DICOM 端到端用例必须用真 pynetdicom（mock 测不出协议协商失败）。
+# 缺依赖时跳过而不是失败 —— 缺依赖是环境没配全，不是代码坏了。
+requires_pynetdicom = pytest.mark.skipif(
+    importlib.util.find_spec("pynetdicom") is None,
+    reason="缺少 pynetdicom —— DICOM 端到端用例需要真协议栈（pip install -e '.[dev]'）",
+)
 
 
 def _make_dataset(
@@ -377,6 +385,7 @@ class TestScpServer:
         assert status["running"] is False
         assert status["accepted"] == 0
 
+    @requires_pynetdicom
     def test_build_server_creates_contexts(self, tmp_path):
         """服务端必须声明支持的 SOP Class。"""
         scp = DicomStoreScp(
@@ -410,6 +419,7 @@ class TestScpEndToEnd:
     这些用 mock 全都测不出来 —— 而它们恰恰是联调时才会炸的地方。
     """
 
+    @requires_pynetdicom
     def test_scu_pushes_dataset_to_scp(self, tmp_path):
         import pynetdicom
 

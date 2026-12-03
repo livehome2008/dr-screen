@@ -15,6 +15,7 @@ C-FIND 与 C-STORE 的**方向相反**：这次是我们回答查询。
 
 from __future__ import annotations
 
+import importlib.util
 import time
 
 import pytest
@@ -35,6 +36,12 @@ from app.integration.cfind import (
 
 pytest.importorskip("pydicom")
 
+# DICOM 端到端用例必须用真 pynetdicom（mock 测不出协议协商失败）。
+# 缺依赖时跳过而不是失败 —— 缺依赖是环境没配全，不是代码坏了。
+requires_pynetdicom = pytest.mark.skipif(
+    importlib.util.find_spec("pynetdicom") is None,
+    reason="缺少 pynetdicom —— DICOM 端到端用例需要真协议栈（pip install -e '.[dev]'）",
+)
 
 # ------------------------------------------------------------------
 # 夹具
@@ -620,6 +627,7 @@ class TestCfindHandler:
 # ------------------------------------------------------------------
 
 
+@requires_pynetdicom
 class TestScpCfindWiring:
     def test_cfind_context_registered(self, tmp_path):
         """注册了 C-FIND 处理器 -> presentation context 里有查询类。"""
@@ -660,6 +668,7 @@ class TestScpCfindWiring:
 # ------------------------------------------------------------------
 
 
+@requires_pynetdicom
 class TestCfindEndToEnd:
     """**真 pynetdicom SCU -> 真 SCP** 的 C-FIND 端到端。
 
