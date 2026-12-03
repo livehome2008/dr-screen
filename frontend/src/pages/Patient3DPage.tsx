@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import { Card, Space, Select, Alert, Switch, Descriptions, Typography } from 'antd'
+import { Card, Space, Select, Alert, Switch, Descriptions, Typography, Input, Button, Tag, message } from 'antd'
 import { api, GRADE_LABELS } from '../api'
 import Eyeball3D, { type SphereLesion } from '../three/Eyeball3D'
 
@@ -10,8 +10,14 @@ export default function Patient3DPage() {
   const [showLesions, setShowLesions] = useState(true)
   const [showQuadrants, setShowQuadrants] = useState(true)
   const [explain, setExplain] = useState<any>(null)
+  // 真实病例模式（FR-12-02）：填入 order_id 即从 /three/order/{id} 取真实病灶
+  const [orderId, setOrderId] = useState<string>('')
+  const [realMode, setRealMode] = useState(false)
+  const [loadingReal, setLoadingReal] = useState(false)
 
+  // 演示模式：按分级加载示意场景
   useEffect(() => {
+    if (realMode) return
     api
       .get(`/three/demo/${grade}`)
       .then(({ data }) => {
@@ -19,7 +25,36 @@ export default function Patient3DPage() {
         setSelected(null)
         setExplain(null)
       })
-  }, [grade])
+  }, [grade, realMode])
+
+  // 真实病例：加载该检查单的病灶映射
+  async function loadRealOrder() {
+    const oid = orderId.trim()
+    if (!oid) {
+      message.error('请填写检查单 ID')
+      return
+    }
+    setLoadingReal(true)
+    try {
+      const { data } = await api.get(`/three/order/${oid}`)
+      setScene(data)
+      setSelected(null)
+      setExplain(null)
+      setRealMode(true)
+      message.success('已加载真实病例 3D 视图')
+    } catch (e: any) {
+      message.error(e?.response?.data?.detail || '加载失败（该检查单可能尚无推理结果）')
+    } finally {
+      setLoadingReal(false)
+    }
+  }
+
+  function backToDemo() {
+    setRealMode(false)
+    setScene(null)
+    setSelected(null)
+    setExplain(null)
+  }
 
   async function explainLesion(l: SphereLesion) {
     setSelected(l)
@@ -37,25 +72,54 @@ export default function Patient3DPage() {
         type="warning"
         showIcon
         message="合规提示"
-        description="3D 视图为示意可视化，不用于诊断与测量；示意模式为程序化生成数据，非真实病例。3D 内容不参与任何分级计算与报告结论。"
+        description={
+          realMode
+            ? '3D 视图为示意可视化，不用于诊断与测量；真实病例模式的病灶位置来自推理结果映射，但球面坐标仍是示意性的。3D 内容不参与任何分级计算与报告结论。'
+            : '3D 视图为示意可视化，不用于诊断与测量；示意模式为程序化生成数据，非真实病例。3D 内容不参与任何分级计算与报告结论。'
+        }
       />
 
       <Card
         title="3D 眼球可视化与患教（M12）"
         extra={
-          <Space>
-            <span>分级演示：</span>
-            <Select
-              value={grade}
-              style={{ width: 160 }}
-              onChange={setGrade}
-              options={[0, 1, 2, 3, 4].map((g) => ({ value: g, label: GRADE_LABELS[g] }))}
-            />
+          <Space wrap>
+            {realMode ? (
+              <Space>
+                <Tag color="blue">真实病例 {scene?.dr_grade != null ? GRADE_LABELS[scene.dr_grade] : ''}</Tag>
+                <Button size="small" onClick={backToDemo}>
+                  返回演示
+                </Button>
+              </Space>
+            ) : (
+              <>
+                <span>分级演示：</span>
+                <Select
+                  value={grade}
+                  style={{ width: 160 }}
+                  onChange={setGrade}
+                  options={[0, 1, 2, 3, 4].map((g) => ({ value: g, label: GRADE_LABELS[g] }))}
+                />
+              </>
+            )}
             <Switch checked={showLesions} onChange={setShowLesions} checkedChildren="病灶" />
             <Switch checked={showQuadrants} onChange={setShowQuadrants} checkedChildren="象限" />
           </Space>
         }
       >
+        <Space direction="vertical" style={{ width: '100%' }} size={8}>
+          <Space wrap>
+            <Input
+              placeholder="检查单 ID（加载真实病例 3D，FR-12-02）"
+              style={{ width: 320 }}
+              value={orderId}
+              onChange={(e) => setOrderId(e.target.value)}
+              onPressEnter={loadRealOrder}
+            />
+            <Button loading={loadingReal} onClick={loadRealOrder}>
+              加载真实病例
+            </Button>
+          </Space>
+        </Space>
         <Eyeball3D
           lesions={lesions}
           selectedId={selected?.lesion_id}

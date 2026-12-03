@@ -19,6 +19,7 @@ import {
 } from 'antd'
 import { api, GRADE_COLORS, GRADE_LABELS } from '../api'
 import FundusViewer from '../components/FundusViewer'
+import PatientQrCard from '../components/PatientQrCard'
 
 const REASON_CODES = [
   { value: 'ai_overcall', label: 'AI 分级偏重' },
@@ -266,6 +267,8 @@ export default function ReviewPage() {
               </Space>
             </Space>
           </Card>
+
+          <PatientQrCard orderId={orderId!} signed={!!report?.signed_at} />
         </Col>
       </Row>
     </Space>

@@ -1258,6 +1258,11 @@ baseline = db.execute(
 > 再增 10 例（清单驱动的输入尺寸、letterbox 不变形、
 > 清单与扫描结果的字段结构一致、kb export 往返闭合），
 > 详见 §13.7。
+>
+> **2026-12-03 并发安全与鉴权缺口修复后**：**1138 通过 + 37 跳过**，
+> 新增 `test_concurrency_and_auth_gaps.py`（13 例），
+> 覆盖签名竞态、SSE 鉴权、CORS 配置三处缺陷，
+> 详见 §13.8。
 
 ### 13.4 诚实的边界
 
@@ -1558,6 +1563,127 @@ assert 自己这条没了          # 过期应被清
 
 所以「这个函数没人调」值得追一层：
 **是真的不需要，还是接线漏了？**
+
+---
+
+### 13.8 并发安全、鉴权缺口与未接线的 UI（2026-12-03）
+
+这一轮是「再查查还有没有没实现的、或者需要改的 bug」。
+用**三个手段**交叉验证：扫死代码、扫未接线的端点、
+以及**在跑着的服务上实测**（而不是只读代码）。
+
+三个真 bug 全部是**实测复现**的，不是推断出来的。
+
+#### Bug 1：并发签名竞态（严重）
+
+签名是终态且不可逆的操作（FR-7-04：签名后锁定）。
+`app/workflow/service.py` 里 `_sign_report()` 检查的是
+`report.signed_at is not None` —— 读的是**内存里那个对象**的属性。
+
+没有行锁时，两个医师并发签名会**双双通过**：
+
+```
+线程A  读 report.signed_at is None  -> 通过
+线程B  读 report.signed_at is None  -> 也通过（读的是同一份旧状态）
+两个都写签名 -> 后写的覆盖先写的，但两条 ReviewRecord 都留着
+```
+
+**实测**（PostgreSQL + 两个并发请求）：两个都返回 **200**，
+复核记录里有 **2 条 `signed=True`**，
+而报告只剩一个签名 —— 一位医师的签名被**静默丢弃**。
+
+修法：签名路径加**行锁**。
+
+```python
+def lock_order_for_review(db, order_id):
+    stmt = select(ExamOrder).where(ExamOrder.id == order_id)
+    if db.bind.dialect.name != "sqlite":
+        stmt = stmt.with_for_update()   # PostgreSQL 真正加行锁
+    return db.execute(stmt).scalars().first()
+```
+
+并在 `_sign_report()` 里**从数据库重读**真实签名状态
+（`_assert_not_already_signed`），
+而不是信任传入对象上可能已过期的属性。
+
+修完实测：**1 个 200 + 1 个 409**，复核记录只有 1 条。
+
+#### 关于测试的一个教训
+
+第一版并发测试**是假阳性** —— 把修复移除后测试仍然通过。
+
+原因：两个线程不一定真的重叠，加上新增的「实时重读签名状态」
+把竞态窗口压得很窄，但没消除。
+
+改成**确定性**验证：直接调用被测函数 `lock_order_for_review`，
+用 SQLAlchemy 事件钩子**捕获实际执行的 SQL**，断言含 `FOR UPDATE`；
+再开两个事务，断言第二个被阻塞。
+
+移除修复后这两个用例**正确失败** —— 反证通过才算数。
+
+顺带在 `conftest.py` 加了 `DR_TEST_DATABASE_URL` 逃生口，
+让整套测试能跑在 PostgreSQL 上（SQLite 不支持行锁）。
+
+#### Bug 2：SSE 端点漏了鉴权
+
+`app/api/v1/endpoints/tasks.py` 里所有端点都有
+`Depends(get_current_user)`，唯独 `GET /tasks/{job_id}/stream` 没有。
+
+SSE 流会推送任务结果，其中包含分级与病灶信息，属于患者数据 ——
+未授权访问等于绕过 RBAC 直接拿到 PHI。
+
+属于**遗漏**而非设计（同一文件其他端点都有）。补上后：
+未认证 `401`，已认证但任务不存在 `404`。
+
+#### Bug 3：CORS 允许任意来源 + 带凭据
+
+```python
+# 旧实现
+app.add_middleware(CORSMiddleware, allow_origins=["*"], allow_credentials=True, ...)
+```
+
+**实测**：`Origin: https://evil.example.com` 拿到了
+`access-control-allow-origin: https://evil.example.com` 与
+`access-control-allow-credentials: true` —— 任意网站的 JS 都能带着
+用户凭据调我们的 API。
+
+而且这个配置**完全没进配置项、也没进文档** —— 硬编码。
+
+修法：改成 `DR_CORS_ALLOW_ORIGINS`（逗号分隔，默认只放行本机前端），
+并在配成 `*` 时**打警告日志**而不是静默生效。
+
+#### 三处「后端做完了，前端没入口」
+
+扫了一遍 69 个端点 vs 前端调用，找出 39 个前端未调用。
+其中大部分是运维/CLI 用途（`/registry/*`、`/metrics`、`/kb/snapshots`），
+但有三处是**真的链路断裂**：
+
+| 需求 | 后端 | 前端 | 处置 |
+|---|---|---|---|
+| FR-5-05 患者二维码 | `POST /patient/reports/{id}/token`、`GET /patient/orders/{id}/qr` 完整实现 | **无入口** | 阅片台加「患者报告链接」卡片 |
+| FR-8-06 失访预警 | `GET /followups/overdue`、`POST /followups/scan` 完整实现 | **无入口** | 质控看板加「失访预警清单」卡片 |
+| FR-12-02 真实病例 3D | `GET /three/order/{id}` 完整实现 | 只用了 `/three/demo/{grade}` 的**程序化演示数据** | 3D 页加「加载真实病例」 |
+
+前两条是 PRD 明确承诺的功能，缺了 UI 等于**线上永远用不到**。
+
+接 UI 时踩到一个**自己引入的 bug**：
+质控看板原本用 `Promise.all` 一次拉 4 个端点，
+而 `/audit/verify` 要 ADMIN/AUDITOR 角色 —— 医师登录时它 403，
+导致 `Promise.all` **整组失败**，看板上一片空白
+（连医师有权看的漂移告警也一起没了）。
+
+改成逐个 `.catch(() => null)`：无权的部分静默跳过，有权的正常显示。
+
+#### 顺带清掉的死配置
+
+`patient_namespace_isolated: bool = True`，注释写着
+「患者侧命名空间物理隔离（合规硬要求）」—— 但它**从未被任何代码读过**。
+
+而且「物理隔离」的说法本身也不准确：患者侧的实际隔离是
+`access_level` 硬过滤 + 患教域 K7 限定（两道都强制，与配置无关）。
+
+删掉它是为了不让运维误以为「关掉它会放宽隔离」——
+实际上开关与否行为完全一样。
 
 ---
 

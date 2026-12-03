@@ -255,11 +255,21 @@ def followups_overdue(
     from app.followup.reminder import collect_overdue
 
     items = collect_overdue(db, days_before=days_before)
+
+    # 补上检查单号 —— `notify_payload` 的 order_no 是可选参数，
+    # 不传的话清单里「检查单」列是空的，质控根本不知道该联系哪一单。
+    order_nos = {
+        o.id: o.order_no
+        for o in db.execute(
+            select(ExamOrder).where(ExamOrder.id.in_([i.plan.order_id for i in items]))
+        ).scalars()
+    }
+
     return {
         "days_before": days_before,
         "count": len(items),
         "overdue_count": sum(1 for i in items if i.overdue),
-        "items": [notify_payload(i) for i in items],
+        "items": [notify_payload(i, order_no=order_nos.get(i.plan.order_id)) for i in items],
     }
 
 

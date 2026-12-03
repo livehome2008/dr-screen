@@ -304,8 +304,17 @@ docker compose -f deploy/docker-compose.yml up -d --build
 cd backend && pytest -q
 ```
 
-**1127 通过 + 35 跳过**（跳过的需要 Docker / 外部服务）。
+**1138 通过 + 37 跳过**（跳过的需要 Docker / 外部服务）。
 覆盖：4:2:1 规则三条判据、模型-规则冲突降级、转诊阈值、DME 判定、RAG 红线拒答、命名空间隔离、过期条目过滤、生成层数字白名单与禁用词、模板降级链、审计哈希链篡改检测、状态机非法迁移、3D 球面映射、IQA 缺陷检出、API 端到端、**RBAC 权限矩阵（42 组断言）**，模型注册链路的权重清单校验（sha256 不匹配拒绝加载）、数据集划分泄漏检测、QWK/referable/ECE 指标、上线闸门拦截与状态迁移合法性，以及知识库治理链路的**双人复核拦截、职责分离、内容哈希绑定失效、到期复审排除、快照历史复现**（29 例）。
+
+**并发安全与鉴权缺口**（`test_concurrency_and_auth_gaps.py`，13 例）：
+签名竞态的行锁验证（SQL 断言 + 双事务阻塞，**移除修复会失败**）、
+SSE 端点鉴权、CORS 配置。
+
+> 行锁相关用例需要 PostgreSQL（SQLite 不支持 `FOR UPDATE`）：
+> ```bash
+> DR_TEST_DATABASE_URL=postgresql+psycopg://user:pass@host:5432/db pytest tests/
+> ```
 
 **合规核心路径（报告 / 签署 / 质控）三个模块均已达 100% 覆盖**：
 

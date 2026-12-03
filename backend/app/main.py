@@ -265,13 +265,27 @@ app = FastAPI(
     lifespan=lifespan,
 )
 
+#: 允许跨域的前端来源。
+#:
+#: 从配置读，逗号分隔。**不能用 `*`** —— 配合 allow_credentials=True 时，
+#: 任意网站的 JS 都能带着用户凭据调我们的 API。
+#: 详见 app/core/config.py::cors_allow_origins 的说明。
+CORS_ORIGINS = [o.strip() for o in settings.cors_allow_origins.split(",") if o.strip()]
+
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
+    allow_origins=CORS_ORIGINS,
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
 )
+
+if "*" in CORS_ORIGINS:
+    # 显式警告：这是危险配置，别让它悄悄生效
+    logger.warning(
+        "cors_wildcard_enabled",
+        detail="DR_CORS_ALLOW_ORIGINS 含 '*'，任何站点都能带凭据访问 API —— 生产环境务必改掉",
+    )
 
 
 @app.middleware("http")

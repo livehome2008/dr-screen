@@ -1,6 +1,12 @@
 import { useEffect, useState } from 'react'
-import { Card, Space, Table, Tag, Alert, Row, Col, Statistic, Progress, Button } from 'antd'
-import { api } from '../api'
+import { Card, Space, Table, Tag, Alert, Row, Col, Statistic, Progress, Button, message } from 'antd'
+import { api, GRADE_LABELS } from '../api'
+
+//: 随访建议动作（后端 app/followup/service.py 产出两种值）
+const ACTION_LABELS: Record<string, string> = {
+  referral: '转诊至眼科',
+  recheck: '定期复查',
+}
 
 export default function QualityPage() {
   const [consistency, setConsistency] = useState<any>(null)
@@ -8,20 +14,48 @@ export default function QualityPage() {
   const [ops, setOps] = useState<any>(null)
   const [deviations, setDeviations] = useState<any[]>([])
   const [audit, setAudit] = useState<any>(null)
+  // 失访预警（FR-8-06）
+  const [overdue, setOverdue] = useState<any>(null)
+  const [scanning, setScanning] = useState(false)
 
   async function load() {
+    // 逐个独立加载，互不影响。
+    //
+    // **为什么不用 Promise.all**：这些端点的角色要求不一样 ——
+    // `/audit/verify` 要 ADMIN/AUDITOR，`/followups/overdue` 要质控/眼科。
+    // 医师角色登录时，`Promise.all` 里任何一个 403 都会让**整组**失败，
+    // 结果是看板上一片空白（连医师有权看的漂移告警也一起没了）。
+    // 逐个 catch 之后，无权的部分静默跳过，有权的正常显示。
     const [c, d, o, dv] = await Promise.all([
-      api.get('/qc/consistency'),
-      api.get('/qc/drift'),
-      api.get('/qc/operational'),
-      api.get('/qc/deviations?limit=50'),
+      api.get('/qc/consistency').catch(() => null),
+      api.get('/qc/drift').catch(() => null),
+      api.get('/qc/operational').catch(() => null),
+      api.get('/qc/deviations?limit=50').catch(() => null),
     ])
-    setConsistency(c.data)
-    setDrift(d.data)
-    setOps(o.data)
-    setDeviations(dv.data)
-    const a = await api.get('/audit/verify')
-    setAudit(a.data)
+    if (c) setConsistency(c.data)
+    setDrift(d?.data ?? [])
+    if (o) setOps(o.data)
+    setDeviations(dv?.data ?? [])
+    const a = await api.get('/audit/verify').catch(() => null)
+    setAudit(a?.data ?? null)
+    // 失访预警是**只读**清单 —— 加载它不会产生副作用
+    const f = await api.get('/followups/overdue').catch(() => null)
+    setOverdue(f?.data ?? null)
+  }
+
+  /** 手动触发一次失访预警扫描（运维兜底，不依赖后台调度器）。 */
+  async function runScan() {
+    setScanning(true)
+    try {
+      const { data } = await api.post('/followups/scan')
+      message.success(`扫描完成：${data.scanned} 条到期，已通知 ${data.notified} 条`)
+      const f = await api.get('/followups/overdue')
+      setOverdue(f.data)
+    } catch (e: any) {
+      message.error(e?.response?.data?.detail || '扫描失败')
+    } finally {
+      setScanning(false)
+    }
   }
 
   useEffect(() => {
@@ -141,6 +175,61 @@ export default function QualityPage() {
           <span>校验中…</span>
         )}
       </Card>
+
+      {overdue && (
+        <Card
+          title="失访预警清单（FR-8-06）"
+          extra={
+            <Space>
+              <Tag color={overdue.overdue_count > 0 ? 'red' : 'green'}>
+                已超期 {overdue.overdue_count ?? 0} / 共 {overdue.count ?? 0}
+              </Tag>
+              <Button size="small" loading={scanning} onClick={runScan}>
+                立即扫描并通知
+              </Button>
+            </Space>
+          }
+        >
+          <Alert
+            type="info"
+            showIcon
+            style={{ marginBottom: 12 }}
+            message={`提前 ${overdue.days_before ?? 14} 天进入待联系清单`}
+            description="清单为只读视图。实际外发短信与标记已提醒由「立即扫描并通知」或后台调度器执行。"
+          />
+          <Table
+            rowKey="plan_id"
+            size="small"
+            dataSource={overdue.items || []}
+            pagination={{ pageSize: 6 }}
+            columns={[
+              {
+                title: '分级',
+                dataIndex: 'grade',
+                width: 90,
+                render: (g: number) => GRADE_LABELS[g] ?? g,
+              },
+              { title: '检查单', dataIndex: 'order_no', width: 120 },
+              { title: '到期日', dataIndex: 'due_date', width: 110 },
+              {
+                title: '距到期',
+                dataIndex: 'days_until_due',
+                width: 80,
+                render: (d: number) => (d < 0 ? `超期 ${-d} 天` : `${d} 天`),
+              },
+              {
+                title: '状态',
+                dataIndex: 'overdue',
+                width: 90,
+                render: (v: boolean) => (
+                  <Tag color={v ? 'red' : 'orange'}>{v ? '已超期' : '即将到期'}</Tag>
+                ),
+              },
+              { title: '建议', dataIndex: 'action', render: (v: string) => ACTION_LABELS[v] ?? v },
+            ]}
+          />
+        </Card>
+      )}
     </Space>
   )
 }

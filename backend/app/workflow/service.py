@@ -14,6 +14,7 @@ from datetime import UTC, datetime
 from typing import Any
 
 from fastapi import HTTPException
+from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.audit.service import record_audit
@@ -87,6 +88,45 @@ def requires_double_review(order: ExamOrder) -> bool:
     return f.dr_grade in DOUBLE_REVIEW_GRADES or f.dme_level.value in DOUBLE_REVIEW_DME
 
 
+def lock_order_for_review(db: Session, order_id: str) -> ExamOrder | None:
+    """取订单并**加行锁**，供签名等终态操作使用。
+
+    ## 为什么需要行锁
+
+    签名是终态操作（FR-7-04 签名后锁定）。没有行锁时两个并发签名请求
+    会读到同一份「未签名」状态，双双通过校验 —— 实测确实双双返回 200，
+    留下一条 `signed=True` 的孤儿复核记录，且其中一位医师的签名被静默覆盖。
+
+    `SELECT ... FOR UPDATE` 让第二个事务阻塞到第一个提交，
+    之后读到的就是已签名状态，从而被 409 正确拒绝。
+
+    ## 方言差异
+
+    - PostgreSQL / MySQL：真正加行锁
+    - SQLite：**不支持** FOR UPDATE（`with_for_update()` 会被忽略）。
+      SQLite 只用于本地开发与测试，写操作本身是串行的，风险可接受。
+      真要严格保证唯一性，得靠数据库级约束（见 `_assert_not_already_signed`）。
+
+    忘了 commit 的话锁不会释放，所以调用方必须在锁内完成写操作并提交。
+    """
+    stmt = select(ExamOrder).where(ExamOrder.id == order_id)
+    if db.bind is not None and db.bind.dialect.name != "sqlite":
+        stmt = stmt.with_for_update()
+    return db.execute(stmt).scalars().first()
+
+
+def _assert_not_already_signed(db: Session, order: ExamOrder) -> None:
+    """签名前的最终校验：读数据库里的真实签名状态。
+
+    加了行锁之后，这里读到的就是**最新**状态，不会和并发事务串味。
+    """
+    signed_at = (
+        db.execute(select(Report.signed_at).where(Report.order_id == order.id)).scalars().first()
+    )
+    if signed_at is not None:
+        raise HTTPException(status_code=409, detail="报告已签名，修改需生成新版本")
+
+
 def apply_review(
     db: Session,
     *,
@@ -100,7 +140,29 @@ def apply_review(
     signature: str | None = None,
     payload: dict[str, Any] | None = None,
 ) -> ReviewRecord:
-    """执行复核动作。"""
+    """执行复核动作。
+
+    ## 并发安全（重要）
+
+    签名是**终态且不可逆**的操作（FR-7-04：签名后锁定）。在没有行锁的
+    情况下，两个医师同时提交签名会**双双成功**：
+
+        线程A 读 report.signed_at is None -> 通过
+        线程B 读 report.signed_at is None -> 也通过（读的是同一份旧状态）
+        两个都写签名 -> 后写的覆盖先写的，但**两条 ReviewRecord 都留着**
+
+    实测（PostgreSQL + 两个并发请求）：两个请求都返回 200，
+    复核记录里有 2 条 `signed=True`，而报告只剩一个签名 ——
+    一位医师的签名被**静默丢弃**。
+
+    所以签名路径必须加行锁（`SELECT ... FOR UPDATE`），
+    让第二个事务等第一个提交后再读，读到的就是已签名状态，
+    从而被 409 正确拒绝。
+
+    行锁在 SQLite 上无效（SQLite 不支持 FOR UPDATE），
+    但 SQLite 只用于本地开发与测试，且写操作是串行的 ——
+    真要防并发只能靠数据库级的唯一约束或乐观锁。
+    """
     payload = dict(payload or {})
     if action in (ReviewAction.MODIFY, ReviewAction.REJECT) and not (
         reason_code or (reason_text or "").strip()
@@ -215,11 +277,16 @@ def _sign_report(
     reviewer: User,
     signature: str,
 ) -> None:
-    """电子签名（FR-7-04）：签名后报告锁定。"""
+    """电子签名（FR-7-04）：签名后报告锁定。
+
+    调用方**必须**先通过 `lock_order_for_review` 拿到行锁，
+    否则并发签名会双双通过校验（见 `apply_review` 的说明）。
+    """
     if report is None:
         raise HTTPException(status_code=409, detail="报告不存在，无法签名")
-    if report.signed_at is not None:
-        raise HTTPException(status_code=409, detail="报告已签名，修改需生成新版本")
+    # 从数据库读**真实**签名状态，而不是信任传入对象上可能已过期的属性。
+    # 有行锁时这个读不会和并发事务串味。
+    _assert_not_already_signed(db, order)
 
     if requires_double_review(order):
         # 双人复核：需存在**另一位**医师的复核记录（采纳或修改）。

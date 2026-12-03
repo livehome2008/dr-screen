@@ -264,6 +264,23 @@ bash scripts/stop.sh docker --clean
 - [ ] 患者侧接口（`/ask` audience=patient）不暴露给公网
 - [ ] `DR_ENV=hospital`，关闭 `DR_DEBUG`
 - [ ] 审计日志归档策略已配置（留存 ≥ 3 年）
+- [ ] **`DR_CORS_ALLOW_ORIGINS` 已改为院内前端实际域名**
+
+  默认值只放行本机前端（`http://localhost:5173`、`http://127.0.0.1:5173`、
+  `http://localhost`）。多个前端用逗号分隔：
+
+  ```bash
+  DR_CORS_ALLOW_ORIGINS=https://dr.hospital.local,https://dr2.hospital.local
+  ```
+
+  **不要配成 `*`**。配合 `allow_credentials=True` 时，
+  任意网站的 JS 都能带着用户凭据调我们的 API ——
+  实测过 `allow_origins=["*"]` 的行为：任意 Origin 都会拿到
+  `access-control-allow-origin: <该 Origin>` 与
+  `access-control-allow-credentials: true`，即凭据完全放开。
+
+  配成 `*` 时服务**会打警告日志**（`cors_wildcard_enabled`），
+  但不会阻止你 —— 这是有意的，避免配置静默生效。
 
 ### B.4 模型加载
 

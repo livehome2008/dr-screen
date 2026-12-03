@@ -19,7 +19,23 @@ import pytest
 
 # ---- 环境变量：必须在导入 app.core.* 之前生效 ----
 _TMP_ROOT = tempfile.mkdtemp(prefix="drscreen-test-")
-os.environ["DR_DATABASE_URL"] = f"sqlite:///{_TMP_ROOT}/test.db"
+
+# 默认用 SQLite（零依赖，跑得快）。
+#
+# 但**有些行为只有在 PostgreSQL 上才测得到** —— 比如行锁
+# （SQLite 不支持 `SELECT ... FOR UPDATE`），以及真实的事务隔离语义。
+# 用 `DR_TEST_DATABASE_URL` 可以切到 PostgreSQL：
+#
+#     DR_TEST_DATABASE_URL=postgresql+psycopg://user:pass@host:5432/db \
+#         pytest tests/
+#
+# 注意这里用的是**独立的**环境变量名，而不是复用 DR_DATABASE_URL ——
+# 否则任何人误设 DR_DATABASE_URL 就会让本地测试连到生产库。
+if os.environ.get("DR_TEST_DATABASE_URL"):
+    os.environ["DR_DATABASE_URL"] = os.environ["DR_TEST_DATABASE_URL"]
+else:
+    os.environ["DR_DATABASE_URL"] = f"sqlite:///{_TMP_ROOT}/test.db"
+
 os.environ["DR_STORAGE_ROOT"] = _TMP_ROOT
 os.environ["DR_KB_ROOT"] = str(Path(__file__).resolve().parents[2] / "knowledge")
 os.environ["DR_SECRET_KEY"] = "test-secret-key-for-unit-tests-32bytes"

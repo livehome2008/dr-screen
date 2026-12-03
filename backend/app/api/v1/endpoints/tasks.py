@@ -124,10 +124,24 @@ def task_events(
 
 
 @router.get("/{job_id}/stream")
-async def stream_task(job_id: str, request: Request) -> StreamingResponse:
+async def stream_task(
+    job_id: str,
+    request: Request,
+    user: User = Depends(get_current_user),
+) -> StreamingResponse:
     """SSE 推送任务进度。
 
     事件流在任务进入终态（done / failed）后自动关闭。
+
+    ## 为什么这里要认证
+
+    本模块其他端点都有 `Depends(get_current_user)`，唯独这里原先没有 ——
+    属于遗漏，不是设计。SSE 流会推送任务结果，其中包含分级与病灶信息，
+    属于患者数据；未授权访问等于绕过 RBAC 直接拿到 PHI。
+
+    注意浏览器 `EventSource` **不能自定义请求头**，所以前端无法用
+    `Authorization: Bearer` 头。认证只能靠 cookie 或查询参数 ——
+    目前前端没有用 SSE，这里先保证后端默认拒绝未认证访问。
     """
     if queue.get(job_id) is None:
         raise HTTPException(status_code=404, detail="任务不存在")

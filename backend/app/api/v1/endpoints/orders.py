@@ -46,6 +46,7 @@ from app.workers.queue import queue, submit_inference
 from app.workflow.service import (
     apply_review,
     check_report_completeness,
+    lock_order_for_review,
     requires_double_review,
     transition,
 )
@@ -450,7 +451,11 @@ def review(
     ),
 ) -> ReviewRecord:
     """复核：采纳 / 修改 / 驳回 / 升级（PRD §7.8）。"""
-    order = db.get(ExamOrder, order_id)
+    # 签名是终态操作，必须**先拿行锁**再读状态 ——
+    # 否则两个医师并发签名会双双通过「报告已签名」校验，
+    # 留下一条 signed=True 的孤儿复核记录，其中一位的签名被静默覆盖。
+    # 详见 app/workflow/service.py::lock_order_for_review 的说明。
+    order = lock_order_for_review(db, order_id)
     if not order:
         raise HTTPException(status_code=404, detail="检查单不存在")
     assert_org_scope(user, order.org_id)

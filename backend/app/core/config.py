@@ -58,8 +58,21 @@ class Settings(BaseSettings):
     secret_key: str = "CHANGE-ME-IN-PRODUCTION-32-bytes-minimum-secret"
     access_token_expire_minutes: int = 60 * 8
     audit_retention_years: int = 3
-    # 患者侧命名空间物理隔离（合规硬要求）
-    patient_namespace_isolated: bool = True
+    #
+    # 注：原先这里有个 `patient_namespace_isolated: bool = True`，
+    # 注释写着「患者侧命名空间物理隔离（合规硬要求）」——
+    # 但它**从来没有被任何代码读过**，是个死开关，
+    # 而「物理隔离」的说法本身也不准确。
+    #
+    # 患者侧的实际隔离机制是（两道都强制，与配置无关）：
+    #   1. `access_level` 过滤 —— `KnowledgeIndex._filter` 只放行
+    #      `access_level in {"patient"}` 的条目（患者侧检索时传 "patient"）
+    #   2. 域限定 —— 患者侧问答固定只检索患教域 K7（见 `rag/service.py::ask`）
+    # 另外患者数据经 `patient/reports/{token}` 凭一次性令牌访问，
+    # 令牌验签用 HMAC-SHA256，且错误/过期统一返回 404 防探测。
+    #
+    # 删掉这个死开关是为了不让运维误以为「关掉它会放宽隔离」——
+    # 实际上它开关与否行为完全一样。
 
     # ---------- AI 能力层 ----------
     # 无 GPU / 无模型权重时自动降级为确定性启发式实现，功能不缺失
@@ -172,6 +185,20 @@ class Settings(BaseSettings):
     s3_bucket: str = "dr-screen"
     s3_access_key: str | None = None
     s3_secret_key: str | None = None
+
+    # ---------- CORS ----------
+    #
+    # 允许跨域访问的前端来源，逗号分隔。
+    #
+    # **不要写成 `*`**：配合 `allow_credentials=True` 时，
+    # 任意网站的 JS 都能带着用户的 Cookie 调我们的 API（CSRF 变体）。
+    # 实测过 `allow_origins=["*"] + allow_credentials=True` 的行为：
+    # 任意 Origin 都会拿到 `access-control-allow-origin: <该 Origin>`
+    # 与 `access-control-allow-credentials: true`，即凭据完全放开。
+    #
+    # 默认值只放行本机前端（本地开发 + Docker 里的 nginx）。
+    # 院内部署时改成实际的前端域名，多个用逗号分隔。
+    cors_allow_origins: str = "http://localhost:5173,http://127.0.0.1:5173,http://localhost"
 
     @property
     def image_path(self) -> Path:
