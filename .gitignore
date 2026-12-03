@@ -57,6 +57,9 @@ datasets/**/*.jsonl
 node_modules/
 frontend/dist/
 frontend/.vite/
+# tsc -b 的增量构建缓存（机器相关、无内容价值、每次构建都变）
+frontend/*.tsbuildinfo
+*.tsbuildinfo
 
 # 环境
 .env
