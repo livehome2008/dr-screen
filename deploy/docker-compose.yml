@@ -142,10 +142,18 @@ services:
     volumes:
       - drscreen-redis:/data
 
+  # minio 在当前环境不可用（Docker Hub 不可达，且官方二进制下载 410），
+  # 因此放进独立的 compose profile：默认不启动。
+  #
+  # 需要说明的是：DR-Screen 当前的影像/报告落盘走本地卷（DR_STORAGE_ROOT），
+  # config.py 里的 s3_* 只是预留配置，代码里没有任何运行时调用。
+  # 所以 minio 不启动不影响功能；将来真正接上 S3 存储时再启用：
+  #   docker compose -f deploy/docker-compose.yml --profile obs up -d minio
   minio:
     image: minio/minio:latest
     container_name: dr-screen-minio
     restart: unless-stopped
+    profiles: ["obs"]
     command: server /data --console-address ":9001"
     environment:
       MINIO_ROOT_USER: minioadmin
@@ -159,7 +167,10 @@ services:
   web:
     build:
       context: ..
-      dockerfile: deploy/Dockerfile.frontend
+      # 默认用官方 Dockerfile.frontend（node:20-alpine + nginx:1.27-alpine）；
+      # Docker Hub 不可达时用 deploy/Dockerfile.frontend.local 走 alpine 官方
+      # 仓库离线构建（nodejs/npm/nginx 由 apk 安装）。
+      dockerfile: ${DR_FRONTEND_DOCKERFILE:-deploy/Dockerfile.frontend}
     image: dr-screen/web:0.1.0
     container_name: dr-screen-web
     restart: unless-stopped
@@ -169,7 +180,9 @@ services:
       - api
 
   prometheus:
-    image: prom/prometheus:latest
+    # 用固定版本 tag，不用 :latest —— latest 需要访问 Docker Hub，
+    # 而 :v2.53.0 已存在本地镜像里，离线环境也能直接起。
+    image: prom/prometheus:v2.53.0
     container_name: dr-screen-prometheus
     restart: unless-stopped
     ports:
@@ -178,7 +191,8 @@ services:
       - ./prometheus.yml:/etc/prometheus/prometheus.yml:ro
 
   grafana:
-    image: grafana/grafana:latest
+    # 同上：固定版本 tag，镜像已在本地，离线可用。
+    image: grafana/grafana:11.1.0
     container_name: dr-screen-grafana
     restart: unless-stopped
     ports:

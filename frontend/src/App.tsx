@@ -1,4 +1,4 @@
-import { Routes, Route, Navigate } from 'react-router-dom'
+import { Routes, Route, Navigate, useLocation, useNavigate } from 'react-router-dom'
 import { Layout, Menu } from 'antd'
 import {
   FileSearchOutlined,
@@ -25,6 +25,8 @@ const NAV = [
 
 export default function App() {
   const token = localStorage.getItem('dr_token')
+  const nav = useNavigate()
+  const loc = useLocation()
   if (!token) return <LoginPage />
 
   return (
@@ -41,7 +43,11 @@ export default function App() {
           mode="horizontal"
           style={{ flex: 1, background: 'transparent' }}
           items={NAV}
-          onClick={(e) => (window.location.hash = e.key)}
+          // 用 react-router 的 nav 而不是改 location.hash ——
+          // BrowserRouter 认的是 pathname，改 hash 不会触发路由匹配，
+          // 表现就是「点了顶栏没反应、内容永远停在首页」。
+          selectedKeys={[loc.pathname]}
+          onClick={(e) => nav(e.key)}
         />
         <a
           style={{ color: '#fff', fontSize: 13 }}

@@ -1,0 +1,43 @@
+# 离线前端镜像（Docker Hub 不可达时的回退构建）
+#
+# 为什么需要这个文件：
+#   deploy/Dockerfile.frontend 依赖 node:20-alpine / nginx:1.27-alpine 两个
+#   Docker Hub 基础镜像。当宿主机无法访问 registry-1.docker.io 时，
+#   构建会直接失败。此时改用 alpine 官方仓库（dl-cdn.alpinelinux.org 可达）
+#   安装 nodejs/npm/nginx，走同一套构建流程。
+#
+# 差异：
+#   - node 版本 20 -> 24（alpine 官方仓库当前版本），npm 11
+#   - nginx 1.27 -> 1.30（alpine 官方仓库当前版本）
+#   - alpine 的 nginx 主配置目录是 /etc/nginx/http.d/，与官方 nginx 镜像
+#     的 /etc/nginx/conf.d/ 不同，所以下面直接写 http.d/default.conf
+#
+# 前置条件：宿主机需要能访问 dl-cdn.alpinelinux.org（alpine 官方仓库）。
+#   本地已有 alpine:latest 镜像时，构建全程可离线（只依赖 apk + npm 源）。
+#
+# 用法：
+#   docker build -f deploy/Dockerfile.frontend.local -t dr-screen/web:0.1.0 .
+
+FROM alpine:latest AS builder
+
+RUN apk add --no-cache nodejs npm
+
+WORKDIR /app
+COPY frontend/package.json ./frontend/package.json
+RUN cd frontend && npm install --registry=https://registry.npmmirror.com
+
+COPY frontend ./frontend
+RUN cd frontend && npm run build
+
+FROM alpine:latest
+
+RUN apk add --no-cache nginx \
+    && rm -f /etc/nginx/http.d/default.conf
+
+COPY --from=builder /app/frontend/dist /usr/share/nginx/html
+COPY deploy/nginx.conf /etc/nginx/http.d/default.conf
+
+EXPOSE 80
+
+# alpine 官方 nginx 镜像自带 CMD，alpine 包没有，必须自己指定前台运行
+CMD ["nginx", "-g", "daemon off;"]
