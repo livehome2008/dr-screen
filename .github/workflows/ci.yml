@@ -93,7 +93,16 @@ jobs:
         working-directory: backend
         # `python -m app.migrate check` 在检测到漂移时**退出码 1**。
         # 这条命令就是 §11.3 承诺的"CI 守门"。
-        run: python -m app.migrate check
+        #
+        # **必须先 upgrade 到 head** —— 否则比较的是「模型 vs 空库」，
+        # 必然报一堆「缺表」的假漂移（实测 54 处）。
+        # 真正的漂移是「迁移跑完了但模型还有没建的东西」（或反过来）。
+        #
+        # 这个顺序和 scripts/ci.sh 里的一致 —— 两边必须同步，
+        # 否则本地过、CI 红。
+        run: |
+          python -m app.migrate upgrade
+          python -m app.migrate check
 
       - name: 知识库治理校验
         working-directory: backend
