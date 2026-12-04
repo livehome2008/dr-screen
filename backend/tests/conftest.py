@@ -19,7 +19,26 @@ from pathlib import Path
 import pytest
 
 # ---- 环境变量：必须在导入 app.core.* 之前生效 ----
-_TMP_ROOT = tempfile.mkdtemp(prefix="drscreen-test-")
+#
+# ## 为什么目录名里要带 worker id
+#
+# pytest-xdist 并行跑时，每个 worker 是**独立进程**，
+# 但 `mkdtemp()` 只保证「随机且唯一」—— 它唯一，却**不是 worker 作用域**。
+#
+# 这两者的区别很重要：
+# - 随机唯一 -> 两个 worker 的目录**不会撞**（这就够了，不撞就行）
+# - worker 作用域 -> 从目录名就能**看出**它是哪个 worker 的
+#
+# 我们要的是后者：把 worker id 编进目录名，
+# 一眼就能确认「并行时各 worker 各用各的」。
+# `tests/test_parallel_isolation.py` 就是靠这个断言来守这条线的。
+#
+# 串行跑时没有 `PYTEST_XDIST_WORKER`，前缀退化成 `drscreen-test-`，
+# 与之前完全一致。
+_XDIST_WORKER = os.environ.get("PYTEST_XDIST_WORKER")
+_TMP_ROOT = tempfile.mkdtemp(
+    prefix=f"drscreen-test-{_XDIST_WORKER}-" if _XDIST_WORKER else "drscreen-test-"
+)
 
 # 默认用 SQLite（零依赖，跑得快）。
 #
@@ -45,8 +64,20 @@ os.environ["DR_SECRET_KEY"] = "test-secret-key-for-unit-tests-32bytes"
 # 测试里提交的任务（很多是 order_id="o1" 这种假数据）不能进到
 # 共享的 `dr:` 队列里 —— 否则跑着的应用实例的 worker 会把它们领走，
 # 报「检查单不存在」，污染真实用例的结果。
-os.environ["DR_QUEUE_NAMESPACE"] = "dr:test"
-
+#
+# ## 为什么还要带上 worker id
+#
+# pytest-xdist 并行跑时，**每个 worker 是一个独立进程**，
+# 而它们共享同一个 Redis 实例。如果命名空间是写死的 `dr:test`，
+# 两个 worker 会往同一个队列里塞任务、又互相领走对方的任务 ——
+# 表现为「测试偶发失败」，且失败原因看起来毫不相关
+# （某个 worker 领到的 order_id 在它的库里根本不存在）。
+#
+# 加上 `PYTEST_XDIST_WORKER`（gw0 / gw1 …）之后，
+# 每个 worker 有自己的队列，互不干扰。
+# 串行跑时这个变量不存在，命名空间退化成 `dr:test`，
+# 与之前完全一致。
+os.environ["DR_QUEUE_NAMESPACE"] = f"dr:test:{_XDIST_WORKER}" if _XDIST_WORKER else "dr:test"
 # bcrypt 工作因子：测试环境调到最低。
 #
 # ## 为什么

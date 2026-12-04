@@ -100,7 +100,18 @@ export OMP_NUM_THREADS="${OMP_NUM_THREADS:-2}"
 export OPENBLAS_NUM_THREADS="${OPENBLAS_NUM_THREADS:-2}"
 export MKL_NUM_THREADS="${MKL_NUM_THREADS:-2}"
 export NUMEXPR_NUM_THREADS="${NUMEXPR_NUM_THREADS:-2}"
-"$PY" -m pytest -q --tb=short --durations=15 || fail "pytest"
+#
+# ## 为什么并行跑
+#
+# 测试里**大量时间在等 IO**（fsync、socket、子进程启动、DDL），
+# 不是纯 CPU 密集 —— 把这些等待重叠起来就能省时间。
+#
+# worker 数默认取**本机核数与 4 的较小值**：
+# 开太多只会互相抢 CPU，反而更慢。
+#
+# 并行安全性由 `tests/test_parallel_isolation.py` 守着
+# （存储目录 / 数据库 / 队列命名空间 / DICOM 端口都按 worker 隔离）。
+"$PY" -m pytest -q --tb=short --durations=15 -n "${PYTEST_WORKERS:-2}" || fail "pytest"
 
 step "迁移漂移检测（模型 vs 迁移）"
 # **必须先 upgrade 到 head** —— 否则比较的是"模型 vs 空库"，

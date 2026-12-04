@@ -15,6 +15,7 @@
 from __future__ import annotations
 
 import json
+import os
 import threading
 import time
 
@@ -54,6 +55,14 @@ def redis_queue():
     （测试会话用 `dr:test`）隔离。否则应用的后台 worker 会直接领走
     测试提交的任务，测试随即失败 —— 这不是测试的问题，
     是共享队列的固有行为。
+
+    ## 为什么命名空间要带 worker id
+
+    pytest-xdist 并行时每个 worker 是独立进程，但**共享同一个 Redis**。
+    命名空间写死的话，两个 worker 会互相领走对方的任务，
+    表现为「偶发失败」且失败原因看起来毫不相关。
+
+    带上 worker id（`gw0` / `gw1` …）后各 worker 队列独立。
     """
     redis = pytest.importorskip("redis")
     from app.core.config import settings
@@ -64,7 +73,9 @@ def redis_queue():
     except Exception as exc:
         pytest.skip(f"Redis 不可用: {exc}")
 
-    q = RedisQueue(settings.redis_url, namespace="dr:test:queue")
+    worker = os.environ.get("PYTEST_XDIST_WORKER")
+    namespace = f"dr:test:queue:{worker}" if worker else "dr:test:queue"
+    q = RedisQueue(settings.redis_url, namespace=namespace)
     q.purge()
     yield q
     q.purge()

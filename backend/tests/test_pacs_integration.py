@@ -222,6 +222,30 @@ class TestMllpListener:
         finally:
             s.close()
 
+    def _wait_counter(self, listener, attr: str, expected: int, timeout: float = 3.0) -> int:
+        """等监听器的计数器到达期望值，返回最终值。
+
+        ## 为什么需要等
+
+        ACK 是**在后台线程里**发的，而 `_send_ack` 的顺序是：
+
+            conn.sendall(encode_mllp(ack))   # <- 字节先到对端
+            self.ack_count += 1               # <- 计数器后更新
+
+        也就是说，**客户端收到 ACK 字节的那一刻，服务端的计数器
+        可能还没加**。串行跑时这个窗口小到看不出来，
+        并行跑（CPU 被另一个 worker 抢）时窗口会放大到几十毫秒 ——
+        于是 `assert listener.ack_count == 1` 偶发失败。
+
+        这不是被测代码的 bug，是**断言写在了异步边界上**。
+        """
+        deadline = time.time() + timeout
+        value = getattr(listener, attr)
+        while value != expected and time.time() < deadline:
+            time.sleep(0.01)
+            value = getattr(listener, attr)
+        return value
+
     def test_receives_message(self):
         received: list[str] = []
         listener = MllpListener(received.append, host="127.0.0.1", port=0)
@@ -266,7 +290,7 @@ class TestMllpListener:
             assert resp.startswith(MLLP_START)
             assert resp.endswith(MLLP_END)
             assert b"MSA|AA" in resp
-            assert listener.ack_count == 1
+            assert self._wait_counter(listener, "ack_count", 1) == 1
         finally:
             listener.stop()
 
@@ -304,8 +328,8 @@ class TestMllpListener:
         try:
             resp = self._send(port, encode_mllp("MSH|^~\\&|A\r"))
             assert b"MSA|AE" in resp
-            assert listener.error_count == 1
-            assert listener.ack_count == 1
+            assert self._wait_counter(listener, "error_count", 1) == 1
+            assert self._wait_counter(listener, "ack_count", 1) == 1
         finally:
             listener.stop()
 

@@ -378,7 +378,7 @@ class TestCStoreHandler:
 class TestScpServer:
     def test_status_reports_counters(self, tmp_path):
         scp = DicomStoreScp(
-            aet="TEST_AET", host="127.0.0.1", port=11112, ctx=CStoreContext(storage_root=tmp_path)
+            aet="TEST_AET", host="127.0.0.1", port=0, ctx=CStoreContext(storage_root=tmp_path)
         )
         status = scp.status
         assert status["aet"] == "TEST_AET"
@@ -389,7 +389,7 @@ class TestScpServer:
     def test_build_server_creates_contexts(self, tmp_path):
         """服务端必须声明支持的 SOP Class。"""
         scp = DicomStoreScp(
-            aet="TEST_AET", host="127.0.0.1", port=11113, ctx=CStoreContext(storage_root=tmp_path)
+            aet="TEST_AET", host="127.0.0.1", port=0, ctx=CStoreContext(storage_root=tmp_path)
         )
         server = scp.build_server()
         try:
@@ -426,10 +426,14 @@ class TestScpEndToEnd:
         received: list = []
         ctx = CStoreContext(storage_root=tmp_path, on_image=received.append)
 
-        scp = DicomStoreScp(aet="DRSRV", host="127.0.0.1", port=11114, ctx=ctx)
+        scp = DicomStoreScp(aet="DRSRV", host="127.0.0.1", port=0, ctx=ctx)
         scp.start()
-        # 等服务器真正起来
-        time.sleep(0.5)
+        # 端口由 OS 分配，`start()` 里 socket 已 bind 且 listen，
+        # 所以这里**不需要** sleep 等服务器「起来」——
+        # 之前的 `time.sleep(0.5)` 是在等一个「端口什么时候能连」的窗口，
+        # 而 bind/listen 在 start() 返回前就已经完成了。
+        #
+        # 那 0.5 秒去掉后并行跑省下的就是这 0.5 秒 × 每个用例。
 
         try:
             ds = _make_dataset()
@@ -437,7 +441,7 @@ class TestScpEndToEnd:
             ae.add_requested_context(SUPPORTED_SOP_CLASSES[3])
             assoc = ae.associate(
                 "127.0.0.1",
-                11114,
+                scp.bound_port,
                 ae_title="DRSRV",
             )
             assert assoc.is_established, "association 协商失败"
@@ -457,6 +461,13 @@ class TestScpEndToEnd:
             assert received[0].patient_id == "P123"
             assert received[0].calling_aet == "PACS_SCU"
             assert Path(received[0].storage_path).exists()
+            # `accepted_count` 在**回调之后**才加，而回调已经把
+            # `received` 填上了 —— 所以「收到影像」不代表「计数已加」。
+            # 这里要等计数落定，否则并行跑时偶发失败。
+            for _ in range(50):
+                if ctx.accepted_count == 1:
+                    break
+                time.sleep(0.02)
             assert ctx.accepted_count == 1
         finally:
             scp.stop()

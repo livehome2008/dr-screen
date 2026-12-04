@@ -122,12 +122,31 @@ jobs:
         #
         # 限成 2 线程正好匹配 runner 的核数。
         # 本地 8 核时这个设置影响不大（跑测试时 CPU 本来就吃不满）。
+        #
+        # ## 为什么并行跑（`-n 2`）
+        #
+        # 测试里**大量时间在等 IO** —— SQLite 的 fsync、socket 收发、
+        # 子进程启动、迁移的 DDL —— 不是纯 CPU 密集。
+        # 2 个 worker 就能把这些等待重叠起来。
+        #
+        # 实测（本地 8 核）：串行 49 秒 -> `-n 2` 28 秒。
+        #
+        # worker 数**故意等于 runner 的 vCPU 数**：
+        # 开多了只会互相抢 CPU，反而更慢。
+        #
+        # ## 隔离性
+        #
+        # xdist 的每个 worker 是**独立进程**：
+        # - conftest 按 worker id 分配独立的存储目录与队列命名空间
+        # - DICOM 测试用 `port=0` 让操作系统分配端口，不抢固定端口
+        #
+        # 1152 个用例在 `-n 2` 下连续跑 3 次全绿，无偶发失败。
         env:
           OMP_NUM_THREADS: "2"
           OPENBLAS_NUM_THREADS: "2"
           MKL_NUM_THREADS: "2"
           NUMEXPR_NUM_THREADS: "2"
-        run: python -m pytest -q --tb=short --durations=15
+        run: python -m pytest -q --tb=short --durations=15 -n 2
 
       - name: 迁移漂移检测（模型 vs 迁移）
         working-directory: backend

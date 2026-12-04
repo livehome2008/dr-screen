@@ -16,7 +16,6 @@ C-FIND 与 C-STORE 的**方向相反**：这次是我们回答查询。
 from __future__ import annotations
 
 import importlib.util
-import time
 from pathlib import Path
 
 import pytest
@@ -651,7 +650,7 @@ class TestScpCfindWiring:
         scp = DicomStoreScp(
             aet="TEST_AET",
             host="127.0.0.1",
-            port=11115,
+            port=0,
             find_handler=build_cfind_handler(),
         )
         server = scp.build_server()
@@ -669,7 +668,7 @@ class TestScpCfindWiring:
         """
         from app.integration.scp import DicomStoreScp
 
-        scp = DicomStoreScp(aet="TEST_AET", host="127.0.0.1", port=11116)
+        scp = DicomStoreScp(aet="TEST_AET", host="127.0.0.1", port=0)
         server = scp.build_server()
         try:
             syntaxes = {str(cx.abstract_syntax).rstrip("\x00") for cx in server.contexts}
@@ -707,14 +706,14 @@ class TestCfindEndToEnd:
         from app.integration.scp import DicomStoreScp
 
         handler = build_cfind_handler(session_factory=session_factory)
-        scp = DicomStoreScp(aet="DRSRV", host="127.0.0.1", port=11117, find_handler=handler)
+        scp = DicomStoreScp(aet="DRSRV", host="127.0.0.1", port=0, find_handler=handler)
         scp.start()
-        time.sleep(0.5)
+        # 不需要 sleep 等服务器起来 —— `start()` 返回前 socket 已 bind+listen。
 
         try:
             ae = pynetdicom.AE(ae_title="PACS_SCU")
             ae.add_requested_context(CFIND_SOP_CLASS_UID)
-            assoc = ae.associate("127.0.0.1", 11117, ae_title="DRSRV")
+            assoc = ae.associate("127.0.0.1", scp.bound_port, ae_title="DRSRV")
             assert assoc.is_established, "association 协商失败"
             try:
                 ident = _identifier(PatientID="P123", QueryRetrieveLevel=LEVEL_STUDY)

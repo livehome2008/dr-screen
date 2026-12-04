@@ -380,13 +380,36 @@ class DicomStoreScp:
         logger.info("dicom_scp_stopped")
 
     @property
+    def bound_port(self) -> int:
+        """**实际监听**的端口。
+
+        ## 为什么需要这个属性
+
+        构造时传 `port=0` 可以让操作系统分配一个空闲端口，
+        但那时 `self.port` 仍是 0 —— 想知道真实端口只能问 server。
+
+        这对测试尤其重要：**固定端口会在并行运行时互相冲突**。
+        两个 worker 同时起 SCP、抢同一个端口，其中一个就会
+        `OSError: [Errno 48] Address already in use` —— 表现为
+        「偶发失败」，且失败原因与被测代码毫无关系。
+
+        server 还没起时退回到构造时传的端口（通常也是 0）。
+        """
+        if self._server is not None:
+            try:
+                return int(self._server.socket.getsockname()[1])
+            except Exception:
+                pass
+        return self.port
+
+    @property
     def status(self) -> dict[str, Any]:
         """运行状态（健康检查用）。"""
         status = {
             "running": self._server is not None,
             "aet": self.aet,
             "host": self.host,
-            "port": self.port,
+            "port": self.bound_port,
             "accepted": self.ctx.accepted_count,
             "rejected": self.ctx.rejected_count,
             "errors": self.ctx.error_count,
