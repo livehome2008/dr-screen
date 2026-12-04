@@ -22,6 +22,8 @@
 
 from __future__ import annotations
 
+from pathlib import Path
+
 import pytest
 from sqlalchemy import select
 
@@ -60,15 +62,30 @@ ORM_MESSAGE_NO_ORDER = (
 
 
 @pytest.fixture()
-def db(tmp_path):
-    """一个干净的数据库会话（独立 SQLite 文件）。"""
+def db(tmp_path, _migrated_db_template: Path):
+    """一个干净的数据库会话（独立 SQLite 文件）。
+
+    ## 为什么用「迁移模板」而不是 `create_all`
+
+    原来是 `Base.metadata.create_all(engine)` —— 每建一次库就要
+    **建 20 张表 + 全部索引**。这个文件有 41 个用例各要一个库，
+    于是同样的建表工作做了 41 遍（CI 上是主要耗时来源之一）。
+
+    改成复制「已迁移到 head 的模板库」：
+    - 建表成本摊到整个 session 一次
+    - 每个用例仍然拿到**自己独立**的一份库文件（隔离性不变）
+
+    模板是用**真实的迁移链**建的（不是 `create_all`），
+    所以库的 schema 与生产一致 —— 这一点比 `create_all` 更严格。
+    """
+    import shutil
+
     from sqlalchemy import create_engine
     from sqlalchemy.orm import sessionmaker
 
-    from app.core.base import Base
-
-    engine = create_engine(f"sqlite:///{tmp_path / 'wiring.db'}", future=True)
-    Base.metadata.create_all(engine)
+    dbfile = tmp_path / "wiring.db"
+    shutil.copyfile(_migrated_db_template, dbfile)
+    engine = create_engine(f"sqlite:///{dbfile}", future=True)
     Session = sessionmaker(bind=engine, autoflush=False, expire_on_commit=False)
     session = Session()
     try:
@@ -79,15 +96,19 @@ def db(tmp_path):
 
 
 @pytest.fixture()
-def session_factory(tmp_path):
-    """给 `Hl7OrderHandler` 用的会话工厂（指向临时库）。"""
+def session_factory(tmp_path, _migrated_db_template: Path):
+    """给 `Hl7OrderHandler` 用的会话工厂（指向临时库）。
+
+    同样改用迁移模板（见上面 `db` fixture 的说明）。
+    """
+    import shutil
+
     from sqlalchemy import create_engine
     from sqlalchemy.orm import sessionmaker
 
-    from app.core.base import Base
-
-    engine = create_engine(f"sqlite:///{tmp_path / 'hl7.db'}", future=True)
-    Base.metadata.create_all(engine)
+    dbfile = tmp_path / "hl7.db"
+    shutil.copyfile(_migrated_db_template, dbfile)
+    engine = create_engine(f"sqlite:///{dbfile}", future=True)
     Session = sessionmaker(bind=engine, autoflush=False, expire_on_commit=False)
     try:
         yield Session

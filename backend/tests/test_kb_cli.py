@@ -131,20 +131,31 @@ def stub_manifest(monkeypatch, tmp_path: Path, corpus_file: Path):
 
 
 @pytest.fixture()
-def db_session(monkeypatch, tmp_path: Path):
-    """给 CLI 用一个临时 SQLite 会话。"""
+def db_session(monkeypatch, tmp_path: Path, _migrated_db_template: Path):
+    """给 CLI 用一个临时 SQLite 会话。
+
+    ## 为什么用「迁移模板」而不是 `create_all`
+
+    原来是 `Base.metadata.create_all(engine)` —— 每建一次库就要
+    **建 20 张表 + 全部索引**。这个文件有 25 个用例各要一个库，
+    于是同样的建表工作做了 25 遍。
+
+    改成复制「已迁移到 head 的模板库」：
+    - 建表成本摊到整个 session 一次
+    - 每个用例仍然拿到**自己独立**的一份库文件（隔离性不变）
+
+    模板是用**真实的迁移链**建的（不是 `create_all`），
+    所以库的 schema 与生产一致 —— 这一点比 `create_all` 更严格。
+    """
+    import shutil
+
     from sqlalchemy import create_engine
     from sqlalchemy.orm import sessionmaker
 
-    # **必须先 import entities** —— `Base.metadata.create_all` 只创建
-    # 「已注册到 Base」的表。entities 模块在 import 时才会把模型注册进去，
-    # 顺序反了就会建出一个**空库**，然后 CLI 一查就说
-    # `no such table: knowledge_entries`。
-    from app.core.base import Base
-    from app.models import entities  # noqa: F401
+    dbfile = tmp_path / "kb.db"
+    shutil.copyfile(_migrated_db_template, dbfile)
 
-    engine = create_engine(f"sqlite:///{tmp_path / 'kb.db'}", future=True)
-    Base.metadata.create_all(engine)
+    engine = create_engine(f"sqlite:///{dbfile}", future=True)
     Session = sessionmaker(bind=engine, autoflush=False, expire_on_commit=False)
 
     class _Ctx:

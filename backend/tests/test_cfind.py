@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import importlib.util
 import time
+from pathlib import Path
 
 import pytest
 
@@ -49,14 +50,28 @@ requires_pynetdicom = pytest.mark.skipif(
 
 
 @pytest.fixture()
-def engine(tmp_path):
-    """临时 SQLite 引擎（`db` 与 `session_factory` 共用同一份数据）。"""
+def engine(tmp_path, _migrated_db_template: Path):
+    """临时 SQLite 引擎（`db` 与 `session_factory` 共用同一份数据）。
+
+    ## 为什么用「迁移模板」而不是 `create_all`
+
+    原来是 `Base.metadata.create_all(eng)` —— 每建一次库就要
+    **建 20 张表 + 全部索引**，而这个文件的每个用例都要一个库。
+
+    改成复制「已迁移到 head 的模板库」：
+    - 建表成本摊到整个 session 一次
+    - 每个用例仍然拿到**自己独立**的一份库文件（隔离性不变）
+
+    模板是用**真实的迁移链**建的（不是 `create_all`），
+    所以库的 schema 与生产一致 —— 这一点比 `create_all` 更严格。
+    """
+    import shutil
+
     from sqlalchemy import create_engine
 
-    eng = create_engine(f"sqlite:///{tmp_path / 'cfind.db'}", future=True)
-    from app.core.base import Base
-
-    Base.metadata.create_all(eng)
+    dbfile = tmp_path / "cfind.db"
+    shutil.copyfile(_migrated_db_template, dbfile)
+    eng = create_engine(f"sqlite:///{dbfile}", future=True)
     try:
         yield eng
     finally:
