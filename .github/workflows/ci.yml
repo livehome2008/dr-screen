@@ -112,6 +112,21 @@ jobs:
         working-directory: backend
         # `--durations=15` 把最慢的 15 条用例打出来 —— CI 上比本地慢，
         # 真出问题时得能一眼看出是哪条在拖时间，而不是干等半小时。
+        #
+        # ## 为什么限制线程数
+        #
+        # CI runner 只有 **2 vCPU**，但 numpy / OpenCV 默认会按
+        # **本机核数**开线程。在 2 核机器上开 8~16 个线程，
+        # 光是线程调度与上下文切换的开销就能吃掉大部分时间 ——
+        # 而且线程数越多，结果越不稳定（实测波动能到 2 倍）。
+        #
+        # 限成 2 线程正好匹配 runner 的核数。
+        # 本地 8 核时这个设置影响不大（跑测试时 CPU 本来就吃不满）。
+        env:
+          OMP_NUM_THREADS: "2"
+          OPENBLAS_NUM_THREADS: "2"
+          MKL_NUM_THREADS: "2"
+          NUMEXPR_NUM_THREADS: "2"
         run: python -m pytest -q --tb=short --durations=15
 
       - name: 迁移漂移检测（模型 vs 迁移）

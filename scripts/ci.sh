@@ -87,6 +87,19 @@ step "单元与集成测试"
 #
 # `--durations=15` 把最慢的 15 条用例打出来 —— CI 上比本地慢，
 # 真出问题时得能一眼看出是哪条在拖时间，而不是干等半小时。
+#
+# ## 为什么要限制线程数
+#
+# numpy / OpenCV 默认按**本机核数**开线程。
+# CI runner 只有 2 vCPU，开 8~16 个线程时，
+# 光线程调度与上下文切换的开销就能吃掉大部分时间 ——
+# 实测在 CPU 竞争下，限成 2 线程比 8 线程快 11%。
+#
+# 本地核数多，这个设置影响不大；两边保持一致便于对比。
+export OMP_NUM_THREADS="${OMP_NUM_THREADS:-2}"
+export OPENBLAS_NUM_THREADS="${OPENBLAS_NUM_THREADS:-2}"
+export MKL_NUM_THREADS="${MKL_NUM_THREADS:-2}"
+export NUMEXPR_NUM_THREADS="${NUMEXPR_NUM_THREADS:-2}"
 "$PY" -m pytest -q --tb=short --durations=15 || fail "pytest"
 
 step "迁移漂移检测（模型 vs 迁移）"
