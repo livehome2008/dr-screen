@@ -47,6 +47,33 @@ os.environ["DR_SECRET_KEY"] = "test-secret-key-for-unit-tests-32bytes"
 # 报「检查单不存在」，污染真实用例的结果。
 os.environ["DR_QUEUE_NAMESPACE"] = "dr:test"
 
+# bcrypt 工作因子：测试环境调到最低。
+#
+# ## 为什么
+#
+# 默认 12（生产值）时，一次哈希约 0.25 秒 —— 而全量测试要跑
+# **57 次**（31 次 hash + 26 次 verify），光这一项就是十几秒；
+# 在 CI 的 2 核 runner 上更慢，是后端 CI 耗时的大头之一。
+#
+# 调到 4 之后每次只要 1 毫秒 —— 省下的是**测试时间**，
+# 而**被测代码的逻辑一个字都没变**：
+# 密码哈希/校验的路径、bcrypt 的算法与格式全都照跑，
+# 只是「算得慢一点」而不是「算得不一样」。
+#
+# ## 为什么安全
+#
+# 这是**测试环境专用**的配置（`DR_BCRYPT_ROUNDS` 只在这里设），
+# 生产默认值仍是 12。测试里用的都是假密码（"admin123"、"u2fa123"），
+# 不存在需要保护的凭据。
+#
+# ## 为什么不用 mock 掉哈希
+#
+# mock 掉 bcrypt 就等于**不再测试密码验证本身** ——
+# 「错误的密码必须被拒绝」这条断言会退化成
+# 「mock 返回 False 时接口返回 401」，那就什么都测不到了。
+# 降成本因子是**真跑 bcrypt**，只是跑得便宜。
+os.environ["DR_BCRYPT_ROUNDS"] = "4"
+
 
 @pytest.fixture(scope="session")
 def client() -> Iterator:
@@ -67,7 +94,7 @@ def client() -> Iterator:
 
 
 @pytest.fixture(scope="session")
-def _registry_db_template() -> Path:
+def _migrated_db_template() -> Path:
     """建一次表，存成模板文件。
 
     ## 为什么要有这个模板
@@ -89,6 +116,11 @@ def _registry_db_template() -> Path:
     - 每个用例仍是**独立的库文件** —— 完全隔离，与原来一样干净
     - 不再重复跑迁移 —— 建表成本摊到整个 session 一次
     - 不碰事务语义 —— 测试怎么 commit 都行
+
+    ## 谁在用
+
+    - `db_session`（本文件）—— 模型注册等写库测试
+    - `tests/test_migrations.py` 的 `migrated_db` —— 迁移/漂移测试
     """
     from sqlalchemy import create_engine
 
@@ -106,7 +138,7 @@ def _registry_db_template() -> Path:
 
 
 @pytest.fixture()
-def db_session(_registry_db_template: Path) -> Iterator:
+def db_session(_migrated_db_template: Path) -> Iterator:
     """独立的临时 SQLite 会话（用于模型注册等需要写库的测试）。
 
     使用**独立引擎**，不与共享的 client 数据库共享，避免用例互相污染。
@@ -120,7 +152,7 @@ def db_session(_registry_db_template: Path) -> Iterator:
 
     tmpdir = Path(tempfile.mkdtemp(prefix="drscreen-registry-"))
     dbfile = tmpdir / "registry.db"
-    shutil.copyfile(_registry_db_template, dbfile)
+    shutil.copyfile(_migrated_db_template, dbfile)
     engine = create_engine(f"sqlite:///{dbfile}", future=True)
     Session = sessionmaker(bind=engine, autoflush=False, expire_on_commit=False)
     session = Session()

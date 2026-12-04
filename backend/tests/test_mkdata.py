@@ -39,6 +39,8 @@ mock 掉的话测的就只是「我调用了某个函数」。
 from __future__ import annotations
 
 import json
+import shutil
+import sys
 from pathlib import Path
 
 import pytest
@@ -125,15 +127,49 @@ class TestSynthImage:
 # ------------------------------------------------------------------
 
 
+@pytest.fixture(scope="session")
+def _generated_dataset(tmp_path_factory) -> Path:
+    """生成一次合成数据集，供本文件的用例共享。
+
+    ## 为什么值得单独抽出来
+
+    同一个数据集被 **12 个用例**反复生成，而生成是**只读的产物** ——
+    12 张 512x512 的 JPEG + 3 个 jsonl。每个用例都重新生成一遍，
+    等于把同一份工作做了 12 次。
+
+    CI 上实测（2 核 runner）：这 12 个用例的 setup 各约 **20 秒**，
+    整个文件占掉后端 CI 的相当大一块。
+
+    ## 隔离性怎么办
+
+    生成只发生在**这里一次**（session 级），但每个用例拿到的
+    仍然是**自己的一份副本**（见下面的 `generated` fixture）——
+    所以某个用例改了文件（虽然目前没有用例这么做），
+    也不会影响别的用例。
+
+    代价是复制 12 张图（约 1 MB），是**毫秒级**的；
+    而重新生成是**秒级**的。这笔买卖非常划算。
+
+    ## 为什么不用 monkeypatch
+
+    `monkeypatch` 是**函数级** fixture，不能用在 session 作用域的 fixture 里。
+    所以这里直接改 `sys.argv` 并在 finally 里还原。
+    """
+    out = tmp_path_factory.mktemp("synthetic-shared") / "synthetic"
+    argv = sys.argv
+    sys.argv = ["mkdata", "--out", str(out), "--n", "12", "--seed", "42"]
+    try:
+        main()
+    finally:
+        sys.argv = argv
+    return out
+
+
 @pytest.fixture()
-def generated(tmp_path: Path, monkeypatch) -> Path:
-    """跑一次 `main()`，返回生成的数据集根目录。"""
+def generated(tmp_path: Path, _generated_dataset: Path) -> Path:
+    """本用例专属的一份数据集副本（从 session 级的共享产物复制）。"""
     out = tmp_path / "synthetic"
-    monkeypatch.setattr(
-        "sys.argv",
-        ["mkdata", "--out", str(out), "--n", "12", "--seed", "42"],
-    )
-    main()
+    shutil.copytree(_generated_dataset, out)
     return out
 
 

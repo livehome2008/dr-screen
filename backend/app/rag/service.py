@@ -53,35 +53,58 @@ class LLMClient:
     """本地 LLM 客户端（vLLM / OpenAI 兼容接口）。
 
     若 LLM 服务不可用，调用方自动降级到模板引擎（PRD §8.5 细节 6）。
+
+    ## 为什么 `trust_env=False`
+
+    `httpx` 默认 `trust_env=True` —— 它会**继承系统代理**
+    （macOS 的系统代理设置会通过 `urllib.getproxies()` 变成
+    `HTTP_PROXY` 环境变量，Linux 上则看 `http_proxy` 等）。
+
+    这对访问**本机** LLM 服务是个实打实的坑：
+
+        代理开着时：  127.0.0.1:8001 不可达 -> 请求被送到代理
+                     -> 代理尝试连它自己那边 -> 超时 -> 2~3 秒才失败
+        代理关着时：  127.0.0.1:8001 不可达 -> 立即 ConnectionRefused
+                     -> 0.01 秒就失败
+
+    差 200 多倍。而 LLM 不可用是**常态**（本地没起 vLLM 时），
+    于是每次调用报告/问答都要白等好几秒 —— 在 CI 上则表现为
+    「明明 LLM 没配，却在 RAG 用例上耗掉几十秒」。
+
+    本地 LLM 在 `127.0.0.1`/`localhost` 时**绕过代理**是对的：
+    代理本来就帮不上本机流量的忙。
     """
 
     def __init__(self) -> None:
         self.base_url = settings.llm_base_url
         self.model = settings.llm_model
 
+    def _client(self, timeout: float):
+        """构造一个**不走代理**的 httpx 客户端。"""
+        import httpx
+
+        return httpx.Client(trust_env=False, timeout=timeout)
+
     def available(self) -> bool:
         try:
-            import httpx
-
-            r = httpx.get(f"{self.base_url}/models", timeout=2.0)
+            with self._client(timeout=2.0) as client:
+                r = client.get(f"{self.base_url}/models")
             return r.status_code < 500
         except Exception:
             return False
 
     def _chat(self, messages: list[dict[str, str]], max_tokens: int = 800) -> str:
-        import httpx
-
-        resp = httpx.post(
-            f"{self.base_url}/chat/completions",
-            json={
-                "model": self.model,
-                "messages": messages,
-                "temperature": settings.llm_temperature,
-                "seed": settings.llm_seed,
-                "max_tokens": max_tokens,
-            },
-            timeout=60.0,
-        )
+        with self._client(timeout=60.0) as client:
+            resp = client.post(
+                f"{self.base_url}/chat/completions",
+                json={
+                    "model": self.model,
+                    "messages": messages,
+                    "temperature": settings.llm_temperature,
+                    "seed": settings.llm_seed,
+                    "max_tokens": max_tokens,
+                },
+            )
         resp.raise_for_status()
         return resp.json()["choices"][0]["message"]["content"]
 

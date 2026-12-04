@@ -12,14 +12,83 @@
 from __future__ import annotations
 
 import io
+import shutil
 import sqlite3
 from pathlib import Path
 
 import pytest
 
+#: 迁移模板文件（session 级建一次）。
+#
+# 由 `conftest.py` 的 `_migrated_db_template` 提供 —— 那里有完整的
+# 「为什么要模板化」的说明（涉及 58 处 commit() 与 SQLite 锁冲突的坑）。
+
 
 def _tmp_db(tmp_path: Path, name: str = "mig.db") -> str:
     return f"sqlite:///{tmp_path / name}"
+
+
+# ---------------------------------------------------------------------------
+# 迁移测试的关键 fixture
+# ---------------------------------------------------------------------------
+#
+# ## 为什么需要它们
+#
+# 这份文件里的每个用例都要「把库建到 head」—— 而 `alembic upgrade head`
+# 要建 20 张表加索引，是整个测试套件里**最贵的单个操作**。
+#
+# CI 上实测（2 核 runner）：
+#
+#     38.88s  test_migration_round_trip_upgrade_downgrade
+#     22.40s  test_migrate_cli_check_exit_code
+#     21.38s  test_downgrade_reverses_baseline
+#     20.09s  test_migrate_cli_check_returns_1_on_drift
+#     19.55s  test_schema_drift_detects_missing_table
+#     ...
+#
+# 也就是说**光是这一个文件就要 3 分多钟**，而这些用例里绝大多数
+# 只是在重复做同一件昂贵的事：把空库迁到 head。
+#
+# ## 怎么省的
+#
+# 建一次表，存成**模板文件**；需要「已迁移的库」的用例复制一份模板。
+# 复制一个几十 KB 的 SQLite 文件是**微秒级**的 —— 而重新跑一遍迁移是**秒级**的。
+#
+# ## 隔离性怎么办
+#
+# 每个用例仍然拿到**自己独立的一份库文件**：
+#
+# - 复制模板 -> 每个用例的库都是独立文件 -> 完全隔离
+# - 需要改 schema 的用例（漂移检测）改的是**自己那份**，不影响别人
+#
+# 唯一**不能**共享的是「要跑迁移本身」的用例
+# （round-trip / downgrade）—— 它们必须从空库开始，
+# 所以这些用例仍然自己跑 `upgrade`，但那是必要的，不是浪费。
+#
+# ## 迁移脚本本身没有被削弱
+#
+# `migrated_db` 提供的库**就是真正的 `alembic upgrade head` 产物** ——
+# 模板是用真实的迁移链建的，不是 `create_all` 抄近路。
+# 所以「迁移能否建出正确的表」这个判断依然成立
+# （由 `test_baseline_migration_creates_all_tables` 与
+# `test_migration_head_is_autogenerate_idempotent` 守）。
+
+
+@pytest.fixture()
+def migrated_db(tmp_path: Path, _migrated_db_template: Path) -> str:
+    """一份**已迁移到 head** 的独立库（URL）。
+
+    每个用例都拿到自己的一份（从模板复制），改 schema 不影响别人。
+    """
+    dbfile = tmp_path / "migrated.db"
+    shutil.copyfile(_migrated_db_template, dbfile)
+    return f"sqlite:///{dbfile}"
+
+
+@pytest.fixture()
+def empty_db(tmp_path: Path) -> str:
+    """一份**空库**（未迁移）—— 给需要从零迁移的用例用。"""
+    return _tmp_db(tmp_path, "empty.db")
 
 
 # ---------- 基线迁移 ----------
@@ -110,14 +179,13 @@ def test_downgrade_reverses_baseline(tmp_path):
 # ---------- 漂移检测 ----------
 
 
-def test_schema_drift_detects_missing_table(tmp_path):
+def test_schema_drift_detects_missing_table(migrated_db):
     """库上少了一张表 → 必须报漂移。"""
     from sqlalchemy import create_engine, text
 
-    from app.core.migrations import schema_drift, upgrade
+    from app.core.migrations import schema_drift
 
-    url = _tmp_db(tmp_path)
-    upgrade("head", url=url)
+    url = migrated_db
 
     engine = create_engine(url)
     with engine.begin() as conn:
@@ -129,14 +197,13 @@ def test_schema_drift_detects_missing_table(tmp_path):
     assert result["drift_count"] >= 1
 
 
-def test_schema_drift_detects_extra_column(tmp_path):
+def test_schema_drift_detects_extra_column(migrated_db):
     """库上多了一列 → 必须报漂移。"""
     from sqlalchemy import create_engine, text
 
-    from app.core.migrations import schema_drift, upgrade
+    from app.core.migrations import schema_drift
 
-    url = _tmp_db(tmp_path)
-    upgrade("head", url=url)
+    url = migrated_db
 
     engine = create_engine(url)
     with engine.begin() as conn:
@@ -147,13 +214,11 @@ def test_schema_drift_detects_extra_column(tmp_path):
     assert result["has_drift"] is True
 
 
-def test_schema_drift_clean_after_migration(tmp_path):
+def test_schema_drift_clean_after_migration(migrated_db):
     """迁移到 head 后不应有任何漂移（这是 CI 的守门条件）。"""
-    from app.core.migrations import schema_drift, upgrade
+    from app.core.migrations import schema_drift
 
-    url = _tmp_db(tmp_path)
-    upgrade("head", url=url)
-    result = schema_drift(url=url)
+    result = schema_drift(url=migrated_db)
     assert result["has_drift"] is False, f"迁移后仍存在漂移: {result['diffs']}"
 
 
@@ -242,13 +307,11 @@ def test_postgres_offline_mode_does_not_need_driver():
 # ---------- 版本状态 ----------
 
 
-def test_current_revision_tracks_head(tmp_path):
-    from app.core.migrations import current_revision, head_revision, is_up_to_date, upgrade
+def test_current_revision_tracks_head(migrated_db):
+    from app.core.migrations import current_revision, head_revision, is_up_to_date
 
-    url = _tmp_db(tmp_path)
-    upgrade("head", url=url)
-    assert current_revision(url=url) == head_revision(url=url)
-    assert is_up_to_date(url=url) is True
+    assert current_revision(url=migrated_db) == head_revision(url=migrated_db)
+    assert is_up_to_date(url=migrated_db) is True
 
 
 def test_ensure_schema_off_fails_when_behind(tmp_path, monkeypatch):
@@ -279,25 +342,21 @@ def test_ensure_schema_auto_migrates(tmp_path, monkeypatch):
     assert mig.is_up_to_date(url=url) is True
 
 
-def test_ensure_schema_off_passes_when_up_to_date(tmp_path, monkeypatch):
+def test_ensure_schema_off_passes_when_up_to_date(migrated_db, monkeypatch):
     """`off` 模式下 schema 已是 head 应正常放行。"""
     from app.core import migrations as mig
 
-    url = _tmp_db(tmp_path)
-    monkeypatch.setattr(mig.settings, "database_url", url, raising=False)
-    mig.upgrade("head", url=url)
+    monkeypatch.setattr(mig.settings, "database_url", migrated_db, raising=False)
 
     result = mig.ensure_schema(auto="off")
     assert result["action"] == "noop"
 
 
-def test_ensure_schema_always_is_idempotent(tmp_path, monkeypatch):
+def test_ensure_schema_always_is_idempotent(migrated_db, monkeypatch):
     """`always` 模式重复调用不报错。"""
     from app.core import migrations as mig
 
-    url = _tmp_db(tmp_path)
-    monkeypatch.setattr(mig.settings, "database_url", url, raising=False)
-    mig.upgrade("head", url=url)
+    monkeypatch.setattr(mig.settings, "database_url", migrated_db, raising=False)
     r1 = mig.ensure_schema(auto="always")
     r2 = mig.ensure_schema(auto="always")
     assert r1["action"] == "upgraded"
@@ -463,35 +522,29 @@ def test_dockerfile_ships_alembic():
 # ---------- CLI ----------
 
 
-def test_migrate_cli_check_exit_code(tmp_path):
+def test_migrate_cli_check_exit_code(migrated_db):
     """`python -m app.migrate check` 在有漂移时退出码为 1。"""
-    from app.core.migrations import upgrade
-    from app.migrate import main
-
-    url = _tmp_db(tmp_path)
-    upgrade("head", url=url)
-
     # cmd_check 走 settings.database_url，这里临时切到目标库
     from app.core import migrations as mig
+    from app.migrate import main
 
     orig = mig.settings.database_url
     try:
-        mig.settings.database_url = url
+        mig.settings.database_url = migrated_db
         rc = main(["check"])
         assert rc == 0
     finally:
         mig.settings.database_url = orig
 
 
-def test_migrate_cli_check_returns_1_on_drift(tmp_path):
+def test_migrate_cli_check_returns_1_on_drift(migrated_db):
     """注入漂移后，`check` 必须返回 1（CI 守门）。"""
     from sqlalchemy import create_engine, text
 
     from app.core import migrations as mig
     from app.migrate import main
 
-    url = _tmp_db(tmp_path)
-    mig.upgrade("head", url=url)
+    url = migrated_db
 
     engine = create_engine(url)
     with engine.begin() as conn:
@@ -507,17 +560,14 @@ def test_migrate_cli_check_returns_1_on_drift(tmp_path):
         mig.settings.database_url = orig
 
 
-def test_migrate_cli_status(tmp_path):
+def test_migrate_cli_status(migrated_db):
     """`status` 应报告当前 revision 与 head。"""
     from app.core import migrations as mig
     from app.migrate import main
 
-    url = _tmp_db(tmp_path)
-    mig.upgrade("head", url=url)
-
     orig = mig.settings.database_url
     try:
-        mig.settings.database_url = url
+        mig.settings.database_url = migrated_db
         assert main(["status"]) == 0
     finally:
         mig.settings.database_url = orig

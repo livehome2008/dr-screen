@@ -21,7 +21,20 @@ from app.core.db import get_db
 from app.models.entities import User, UserRole
 
 ALGORITHM = "HS256"
-pwd_context = CryptContext(schemes=["bcrypt"], deprecated="auto")
+
+#: bcrypt 工作因子。
+#:
+#: 默认 12（passlib 的默认，也是生产该用的值）—— 一次哈希约 0.25 秒。
+#: 测试环境可以把 `DR_BCRYPT_ROUNDS` 调低来省时间
+#: （见 `Settings.bcrypt_rounds` 的说明）。
+#:
+#: **注意**：这个值直接决定密码哈希的强度。生产环境调低它等于削弱安全，
+#: 不要为了跑得快就改默认值 —— 改配置，不要改代码。
+pwd_context = CryptContext(
+    schemes=["bcrypt"],
+    bcrypt__rounds=settings.bcrypt_rounds,
+    deprecated="auto",
+)
 oauth2_scheme = OAuth2PasswordBearer(tokenUrl=f"{settings.api_prefix}/auth/login")
 
 

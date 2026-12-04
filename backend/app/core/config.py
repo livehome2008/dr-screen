@@ -59,6 +59,20 @@ class Settings(BaseSettings):
     access_token_expire_minutes: int = 60 * 8
     audit_retention_years: int = 3
     #
+    # bcrypt 工作因子（cost）。
+    #
+    # 12 是 passlib 的默认值，也是**生产该用的值**：
+    # 一次哈希约 0.25 秒，能把暴力破解的成本抬高两个数量级。
+    #
+    # 但 CI 上每次哈希都要 0.25 秒以上（2 核 runner 更慢），
+    # 而**测试套件要跑 57 次**（31 次 hash + 26 次 verify）——
+    # 光这一项就要在 CI 上烧掉好几分钟。
+    #
+    # 所以把它做成配置：测试环境通过环境变量调低，
+    # 生产保持默认 12。**绝不能**把生产也调低 ——
+    # 工作因子是密码哈希强度的唯一来源。
+    bcrypt_rounds: int = 12
+    #
     # 注：原先这里有个 `patient_namespace_isolated: bool = True`，
     # 注释写着「患者侧命名空间物理隔离（合规硬要求）」——
     # 但它**从来没有被任何代码读过**，是个死开关，
