@@ -398,6 +398,124 @@ def test_no_create_all_in_app_source():
     assert not offenders, "生产代码中仍存在 create_all 调用:\n" + "\n".join(offenders)
 
 
+def test_fast_sqlite_migration_is_opt_in():
+    """**快迁移开关必须是「显式开启」，且默认关闭。**
+
+    ## 为什么需要这条用例
+
+    `alembic/env.py` 里的 `_apply_sqlite_pragmas` 会把 SQLite 的
+    `synchronous` 调到 `OFF` —— 这**不保证断电后的一致性**：
+    迁移中途崩溃可能留下一个半迁移的库。
+
+    对测试来说无所谓（临时文件，用完就删），
+    但对生产是**不可接受的**：迁移是改 schema 的操作，
+    半迁移的库比不迁移更糟。
+
+    所以这个开关必须满足两条：
+
+    1. **默认关闭** —— 不设环境变量就是不开
+    2. **只有测试环境会设** —— 生产部署不会设这个变量
+
+    这条用例守的是第 1 条：把「默认值」钉死。
+    如果哪天有人把它改成默认开启（或者在 `config.py` 里加了默认值），
+    这里就会红。
+
+    同时验证「测试环境确实开着」—— 说明这个优化还活着，
+    不是被悄悄改回去了（那会让 CI 重新变慢）。
+    """
+    from app.core.config import Settings
+
+    # 1) 配置里**不得**有这个字段的默认值 —— 它必须只能由环境变量控制
+    assert "sqlite_fast_migration" not in Settings.model_fields, (
+        "快迁移开关不得成为配置项（那意味着它有默认值，而 `synchronous=OFF` 绝不能默认开启）。"
+    )
+
+    # 2) 生产默认：环境变量不设 -> 开关关闭
+    #    实际判断在 env.py 的函数里，这里验证它确实读这个变量名
+    env_src = (Path(__file__).resolve().parents[1] / "alembic" / "env.py").read_text(
+        encoding="utf-8"
+    )
+    assert "DR_SQLITE_FAST_MIGRATION" in env_src
+    # 默认分支：不在 ("1","true","yes") 里就 return
+    assert 'not in ("1", "true", "yes")' in env_src, (
+        "快迁移开关的默认分支必须是「关闭」—— 只有显式设为 1/true/yes 才生效。"
+    )
+
+
+def test_fast_sqlite_migration_enabled_in_tests():
+    """测试环境**确实**开着快迁移 —— 说明这个优化还活着。"""
+    import os
+
+    assert os.environ.get("DR_SQLITE_FAST_MIGRATION") == "1", (
+        "测试环境应设 DR_SQLITE_FAST_MIGRATION=1。"
+        "如果这条失败，说明快迁移优化不见了 —— CI 上会因此慢很多。"
+    )
+
+
+def test_migration_engine_applies_pragmas_only_when_enabled():
+    """验证 `_apply_sqlite_pragmas` 的开关逻辑真的有效。
+
+    直接把 env.py 里的函数抠出来跑（它不是可导入模块 ——
+    按脚本方式执行的），用一个假连接验证：
+
+    - 开关关闭 -> `synchronous` 保持默认（FULL=2）
+    - 开关开启 -> `synchronous` 变成 OFF（0）
+
+    之所以要测这个函数本身：它是「省时间」这个优化的**全部**，
+    而它的效果**不体现在任何断言上**（只是变快了）。
+    没有测试的话，它哪天失效了没人知道 —— CI 只是变慢，不变红。
+    """
+    import os
+    import sqlite3
+
+    env_path = Path(__file__).resolve().parents[1] / "alembic" / "env.py"
+    src = env_path.read_text(encoding="utf-8")
+    start = src.index("def _apply_sqlite_pragmas")
+    end = src.index("def run_migrations_online")
+    ns: dict = {"os": os}
+    exec(src[start:end], ns)  # noqa: S102 - 从源文件取函数，保证测的就是真家伙
+    apply_fn = ns["_apply_sqlite_pragmas"]
+
+    class FakeConn:
+        def __init__(self) -> None:
+            self.db = sqlite3.connect(":memory:")
+
+        @property
+        def connection(self):
+            return self.db
+
+        @property
+        def dialect(self):
+            class D:
+                name = "sqlite"
+
+            return D()
+
+    # 关闭时：保持默认
+    old = os.environ.pop("DR_SQLITE_FAST_MIGRATION", None)
+    try:
+        conn = FakeConn()
+        apply_fn(conn)
+        assert conn.db.execute("PRAGMA synchronous").fetchone()[0] == 2, "关闭时不该改 pragma"
+    finally:
+        if old is not None:
+            os.environ["DR_SQLITE_FAST_MIGRATION"] = old
+
+    # 开启时：synchronous=OFF
+    os.environ["DR_SQLITE_FAST_MIGRATION"] = "1"
+    try:
+        conn = FakeConn()
+        apply_fn(conn)
+        assert conn.db.execute("PRAGMA synchronous").fetchone()[0] == 0, (
+            "开启时 synchronous 应为 OFF"
+        )
+        assert conn.db.execute("PRAGMA journal_mode").fetchone()[0] == "memory"
+    finally:
+        os.environ.pop("DR_SQLITE_FAST_MIGRATION", None)
+        if old is not None:
+            os.environ["DR_SQLITE_FAST_MIGRATION"] = old
+
+
 def test_alembic_versions_dir_has_baseline():
     """基线迁移文件必须存在于版本目录。"""
     versions = Path(__file__).resolve().parents[1] / "alembic" / "versions"

@@ -113,6 +113,54 @@ def run_migrations_offline() -> None:
         context.run_migrations()
 
 
+def _apply_sqlite_pragmas(connection) -> None:
+    """给 SQLite 连接设置 PRAGMA —— **仅测试环境生效**。
+
+    ## 为什么需要
+
+    SQLite 默认 `synchronous=FULL` + `journal_mode=DELETE`，
+    意味着**每一次事务提交都要 fsync 到磁盘**。
+    而基线迁移里有 30 处 `batch_alter_table`（SQLite 上每处都是
+    「建临时表 -> 拷数据 -> 删旧表 -> 改名」的**整表重建**），
+    加上 20 张表的 CREATE —— 一次迁移要触发**几十次** fsync。
+
+    在 CI 的 2 核 runner 上（磁盘 I/O 慢），实测一次迁移要 **20 秒**；
+    本地只要 0.3 秒 —— **70 倍差距**，而 CPU 只解释得了 4 倍。
+    剩下的就是 fsync。
+
+    ## 为什么只在测试环境调
+
+    - `synchronous=OFF` **不保证断电后的一致性** ——
+      迁移是**改 schema 的操作**，中途崩溃可能留下半迁移的库。
+      这在生产上绝对不能接受。
+    - 但在**测试**里，库是用完就删的临时文件，
+      崩溃最多让这次测试失败，**不可能损坏生产数据**。
+
+    ## 怎么启用
+
+    设环境变量 `DR_SQLITE_FAST_MIGRATION=1`。
+    测试的 conftest 会设它；生产**不会** —— 默认是关的。
+
+    注意这**只影响迁移引擎**（`alembic/env.py`），
+    应用自己的连接（`app/core/db.py`）始终用 `synchronous=NORMAL`。
+    """
+    if connection.dialect.name != "sqlite":
+        return
+    if os.environ.get("DR_SQLITE_FAST_MIGRATION", "").lower() not in ("1", "true", "yes"):
+        return
+    try:
+        # 注意：必须用 `connection.connection` 拿到**底层 DBAPI 连接**。
+        # `connection.exec_driver_sql` 会走 SQLAlchemy 的连接池，
+        # 而 `synchronous` 是**每连接**生效的设置 ——
+        # 在别的连接上设它，对当前这条连接无效。
+        raw = connection.connection.cursor()
+        raw.execute("PRAGMA synchronous=OFF")
+        raw.execute("PRAGMA journal_mode=MEMORY")
+        raw.close()
+    except Exception:  # pragma: no cover - pragma 设置失败不应阻断迁移
+        pass
+
+
 def run_migrations_online() -> None:
     """在线模式：连库执行迁移。"""
     connectable = engine_from_config(
@@ -121,6 +169,7 @@ def run_migrations_online() -> None:
         poolclass=pool.NullPool,
     )
     with connectable.connect() as connection:
+        _apply_sqlite_pragmas(connection)
         _configure(connection)
         with context.begin_transaction():
             context.run_migrations()

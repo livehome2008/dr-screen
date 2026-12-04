@@ -74,6 +74,32 @@ os.environ["DR_QUEUE_NAMESPACE"] = "dr:test"
 # 降成本因子是**真跑 bcrypt**，只是跑得便宜。
 os.environ["DR_BCRYPT_ROUNDS"] = "4"
 
+# 迁移时关掉 SQLite 的 fsync。
+#
+# ## 为什么
+#
+# SQLite 默认 `synchronous=FULL` —— **每次事务提交都要 fsync 到磁盘**。
+# 而基线迁移里有 30 处 `batch_alter_table`（SQLite 上每处都是
+# 「建临时表 -> 拷数据 -> 删旧表 -> 改名」的**整表重建**），
+# 加上 20 张表的 CREATE —— 一次迁移要触发几十次 fsync。
+#
+# 实测：本地一次迁移 0.3 秒，CI 的 2 核 runner 上要 **20 秒** ——
+# **70 倍差距**，而 CPU 只解释得了 4 倍。剩下的是 fsync。
+#
+# ## 为什么安全
+#
+# `synchronous=OFF` 不保证断电后的一致性 —— 迁移中途崩溃可能留下
+# 半迁移的库。**生产绝对不能这么干**，所以：
+#
+# - 这个开关由 `DR_SQLITE_FAST_MIGRATION` 控制，**默认关**
+# - 只有这里（测试环境）会打开
+# - 测试用的库是用完就删的临时文件 —— 崩溃最多让这次测试失败，
+#   不可能损坏任何生产数据
+#
+# 它**只影响迁移引擎**（`alembic/env.py`）；应用自己的连接
+# （`app/core/db.py`）始终是 `synchronous=NORMAL`。
+os.environ["DR_SQLITE_FAST_MIGRATION"] = "1"
+
 
 @pytest.fixture(scope="session")
 def client() -> Iterator:
