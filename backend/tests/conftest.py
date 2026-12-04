@@ -10,6 +10,7 @@
 from __future__ import annotations
 
 import os
+import shutil
 import tempfile
 import time
 from collections.abc import Iterator
@@ -65,21 +66,62 @@ def client() -> Iterator:
         yield c
 
 
+@pytest.fixture(scope="session")
+def _registry_db_template() -> Path:
+    """建一次表，存成模板文件。
+
+    ## 为什么要有这个模板
+
+    `db_session` 原来每次都要跑一遍完整的 `alembic upgrade head`
+    （建全部表），在 CI 的 2 核 runner 上要 **12~14 秒**。
+    1100+ 个用例各建一次，光这一项就占了后端 CI 三分之二的时间。
+
+    改成 session 作用域（建表只做一次）会带来**跨用例数据污染** ——
+    而用事务回滚隔离行不通：有 58 处测试自己调 `db.commit()`，
+    预开的外层事务会与它们冲突
+    （`A transaction is already begun on this Session`）；
+    改用「清表」也会撞 SQLite 的 `database is locked`
+    （清表要开新连接，而 session 自己的连接还持有未提交事务）。
+
+    所以走第三条路：**建表一次，存成模板；每个用例复制一份模板**。
+
+    好处：
+    - 每个用例仍是**独立的库文件** —— 完全隔离，与原来一样干净
+    - 不再重复跑迁移 —— 建表成本摊到整个 session 一次
+    - 不碰事务语义 —— 测试怎么 commit 都行
+    """
+    from sqlalchemy import create_engine
+
+    from app.core.migrations import upgrade
+
+    tmpdir = Path(tempfile.mkdtemp(prefix="drscreen-template-"))
+    template = tmpdir / "template.db"
+    url = f"sqlite:///{template}"
+    upgrade("head", url=url)
+    # upgrade 之后连接可能还开着 —— 显式 dispose 掉，
+    # 让模板文件能被正常复制。
+    engine = create_engine(url, future=True)
+    engine.dispose()
+    return template
+
+
 @pytest.fixture()
-def db_session() -> Iterator:
+def db_session(_registry_db_template: Path) -> Iterator:
     """独立的临时 SQLite 会话（用于模型注册等需要写库的测试）。
 
     使用**独立引擎**，不与共享的 client 数据库共享，避免用例互相污染。
+
+    每个用例一份**独立的库文件**（从模板复制）——
+    隔离性与原来的 function 作用域完全一致，
+    但不用每次重跑 `alembic upgrade head`。
     """
     from sqlalchemy import create_engine
     from sqlalchemy.orm import sessionmaker
 
-    tmpdir = tempfile.mkdtemp(prefix="drscreen-registry-")
-    engine = create_engine(f"sqlite:///{Path(tmpdir) / 'registry.db'}", future=True)
-    # 用迁移建表（与生产一致）：先在临时库上跑 upgrade head
-    from app.core.migrations import upgrade
-
-    upgrade("head", url=f"sqlite:///{Path(tmpdir) / 'registry.db'}")
+    tmpdir = Path(tempfile.mkdtemp(prefix="drscreen-registry-"))
+    dbfile = tmpdir / "registry.db"
+    shutil.copyfile(_registry_db_template, dbfile)
+    engine = create_engine(f"sqlite:///{dbfile}", future=True)
     Session = sessionmaker(bind=engine, autoflush=False, expire_on_commit=False)
     session = Session()
     try:
@@ -87,13 +129,15 @@ def db_session() -> Iterator:
     finally:
         session.close()
         engine.dispose()
+        shutil.rmtree(tmpdir, ignore_errors=True)
 
 
 @pytest.fixture()
 def db(db_session) -> Iterator:
-    """事务级隔离的会话（写库测试用）。
+    """写库测试用的会话（用例之间数据隔离）。
 
-    每个用例结束后回滚，用例之间互不影响。
+    每个用例一份独立库文件，隔离由 `db_session` 保证；
+    这里只做事务层面的收尾 —— 回滚未提交的改动。
     """
     yield db_session
     db_session.rollback()

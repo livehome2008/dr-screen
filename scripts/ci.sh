@@ -84,7 +84,10 @@ step "ruff 格式检查"
 step "单元与集成测试"
 # pytest 自己会设 DR_DATABASE_URL / DR_STORAGE_ROOT（tests/conftest.py），
 # 这里的设置只是兜底（万一某个用例没走 conftest）。
-"$PY" -m pytest -q --tb=short || fail "pytest"
+#
+# `--durations=15` 把最慢的 15 条用例打出来 —— CI 上比本地慢，
+# 真出问题时得能一眼看出是哪条在拖时间，而不是干等半小时。
+"$PY" -m pytest -q --tb=short --durations=15 || fail "pytest"
 
 step "迁移漂移检测（模型 vs 迁移）"
 # **必须先 upgrade 到 head** —— 否则比较的是"模型 vs 空库"，

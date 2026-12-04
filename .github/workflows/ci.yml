@@ -48,16 +48,19 @@ jobs:
   backend:
     name: 后端 CI
     runs-on: ubuntu-latest
-    # 超时预算：60 分钟。
+    # 超时预算：30 分钟。
     #
-    # 为什么不是 30：全量 pytest 在 GitHub 托管 runner（2 核）上要跑
-    # **29 分钟以上**（本地 Mac 约 16 分钟），30 分钟的预算只差十几秒就超时
-    # —— 实测 run #47134002870 在 29 分 41 秒处被 `timeout-minutes` 砍掉，
-    # 测试跑到 73% 却报「cancelled」，看起来像失败，其实是被超时杀的。
+    # 优化前全量 pytest 要 29 分 41 秒（几乎撞满 30 分钟的旧预算，
+    # 实测 run #47134002870 被 `timeout-minutes` 砍掉，测试跑到 73%
+    # 却报「cancelled」，看起来像失败其实是被超时杀的）。
     #
-    # CI 慢于本地是正常的：托管 runner 只有 2 vCPU，而开发机是 8+ 核。
-    # 留足余量，别让守门条件变成随机炸弹。
-    timeout-minutes: 60
+    # 优化后（db_session 建表模板化 + worker claim 超时可配）：
+    # 本地 16 分 20 秒 -> 3 分 45 秒；CI runner 2 核估计 8~12 分钟。
+    # 30 分钟留了 2 倍以上余量。
+    #
+    # 万一将来测试又变慢 —— 宁可超时（红）也不要静默跑很久（黄），
+    # 守门条件不该是随机炸弹。
+    timeout-minutes: 30
 
     steps:
       - uses: actions/checkout@v4

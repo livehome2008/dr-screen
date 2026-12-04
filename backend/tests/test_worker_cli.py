@@ -21,7 +21,9 @@ class TestWorkerOnceMode:
         q = MemoryQueue()
         monkeypatch.setattr("app.workers.__main__.get_queue", lambda: q)
 
-        assert main(["--once"]) == 0
+        # `--claim-timeout 0`：队列本来就是空的，没必要等满默认的 30 秒。
+        # 这条用例测的是「空队列时干净退出」，不是「等 30 秒」。
+        assert main(["--once", "--claim-timeout", "0"]) == 0
 
     def test_processes_one_pending_job(self, monkeypatch):
         q = MemoryQueue()
@@ -66,7 +68,8 @@ class TestWorkerNamespaceOption:
 
         original = settings.queue_namespace
         try:
-            main(["--once", "--namespace", "dr:custom"])
+            # 空队列 -> `--claim-timeout 0` 立即返回，不浪费 30 秒。
+            main(["--once", "--namespace", "dr:custom", "--claim-timeout", "0"])
             assert settings.queue_namespace == "dr:custom"
         finally:
             settings.queue_namespace = original

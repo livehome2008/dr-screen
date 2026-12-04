@@ -32,6 +32,12 @@ def main(argv: list[str] | None = None) -> int:
         default=None,
         help="队列命名空间（默认读 DR_QUEUE_NAMESPACE）",
     )
+    parser.add_argument(
+        "--claim-timeout",
+        type=int,
+        default=30,
+        help="等待任务的最长秒数（默认 30）",
+    )
     args = parser.parse_args(argv)
 
     if args.namespace:
@@ -44,7 +50,10 @@ def main(argv: list[str] | None = None) -> int:
     worker.register("inference", inference_handler())
 
     if args.once:
-        job = queue.claim(timeout=30)
+        # 超时可配 —— 默认 30 秒是给生产用的（等任务来的合理窗口）。
+        # 但测试里队列是空的，等满 30 秒纯属浪费：
+        # 两条 worker CLI 用例各要 30 秒，是整个后端测试里最慢的。
+        job = queue.claim(timeout=max(0, args.claim_timeout))
         if job is None:
             logger.info("no_job_available")
             return 0
