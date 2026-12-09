@@ -16,6 +16,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable
+from pathlib import Path
 from typing import Any
 
 from sqlalchemy.orm import Session
@@ -71,7 +72,13 @@ def run_inference(
         if (asset.quality or {}).get("grade") == "unusable":
             report(int(idx / total * 60), f"跳过不可用影像 {idx}/{len(images)}")
             continue
-        res = pipeline.run(asset.storage_uri)
+        from app.core.storage import materialize
+
+        # storage_uri 可能是 local:// / s3:// / 历史绝对路径。
+        # pipeline 要本地文件，统一走 materialize。
+        suffix = Path(asset.storage_uri).suffix or f".{asset.source_format or 'jpg'}"
+        with materialize(asset.storage_uri, suffix=suffix) as local_path:
+            res = pipeline.run(str(local_path))
         if res.blocked or res.decision is None:
             report(int(idx / total * 60), f"影像 {idx} 被质控阻断")
             continue

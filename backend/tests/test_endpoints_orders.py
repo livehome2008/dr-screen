@@ -203,6 +203,107 @@ class TestGetOrder:
         r = client.get(f"/api/v1/orders/{order.id}", headers=auth)
         assert r.status_code == 403
 
+    def test_images_include_content_url(self, client, auth, app_db):
+        """详情里的影像必须带 `content_url`，不能让前端拿 storage_uri 塞 `<img>`。"""
+        from app.core.storage import put_bytes
+        from app.models.entities import ImageAsset, Laterality
+
+        order = _create_order(client, auth, "ORD-EP-CONTENT-1")
+        uri = put_bytes("images/test/content-1.jpg", b"\xff\xd8\xff\xd9", content_type="image/jpeg")
+        img = ImageAsset(
+            order_id=order["id"],
+            eye=Laterality.RIGHT,
+            storage_uri=uri,
+            source_format="jpg",
+        )
+        app_db.add(img)
+        app_db.commit()
+
+        r = client.get(f"/api/v1/orders/{order['id']}", headers=auth)
+        assert r.status_code == 200
+        images = r.json()["images"]
+        assert len(images) == 1
+        assert images[0]["content_url"] == f"/orders/{order['id']}/images/{img.id}/content"
+        assert images[0]["storage_uri"] == uri
+
+
+# ==================================================================
+# 鉴权取图
+# ==================================================================
+
+
+class TestImageContent:
+    def _seed_image(self, client, auth, app_db, *, payload: bytes = b"\xff\xd8\xff\xd9"):
+        from app.core.storage import put_bytes
+        from app.models.entities import ImageAsset, Laterality
+
+        order = _create_order(client, auth, f"ORD-EP-IMG-{payload[:2].hex()}")
+        uri = put_bytes(f"images/test/{order['id']}.jpg", payload, content_type="image/jpeg")
+        img = ImageAsset(
+            order_id=order["id"],
+            eye=Laterality.LEFT,
+            storage_uri=uri,
+            source_format="jpg",
+        )
+        app_db.add(img)
+        app_db.commit()
+        return order["id"], img.id, payload
+
+    def test_content_returns_bytes(self, client, auth, app_db):
+        order_id, image_id, payload = self._seed_image(client, auth, app_db)
+        r = client.get(f"/api/v1/orders/{order_id}/images/{image_id}/content", headers=auth)
+        assert r.status_code == 200
+        assert r.content == payload
+        assert r.headers["content-type"].startswith("image/jpeg")
+
+    def test_content_requires_auth(self, client, auth, app_db):
+        order_id, image_id, _ = self._seed_image(client, auth, app_db, payload=b"\xff\xd8\xff\x00")
+        r = client.get(f"/api/v1/orders/{order_id}/images/{image_id}/content")
+        assert r.status_code in (401, 403)
+
+    def test_content_missing_image_404(self, client, auth):
+        order = _create_order(client, auth, "ORD-EP-IMG-MISS")
+        r = client.get(f"/api/v1/orders/{order['id']}/images/no-such-img/content", headers=auth)
+        assert r.status_code == 404
+
+    def test_content_cross_org_denied(self, client, auth, app_db):
+        """跨机构不能取别人的图。"""
+        from app.core.storage import put_bytes
+        from app.models.entities import ExamOrder, ExamStatus, ImageAsset, Laterality, Org, Patient
+
+        other_org = Org(name="取图外机构", org_type="hospital", code=f"ORG-IMG-{id(auth)}")
+        app_db.add(other_org)
+        app_db.flush()
+        patient = Patient(
+            empi_hash="p-img-xorg",
+            name_enc="enc",
+            id_card_enc=None,
+            org_id=other_org.id,
+        )
+        app_db.add(patient)
+        app_db.flush()
+        order = ExamOrder(
+            order_no=f"ORD-IMG-XORG-{other_org.id[:6]}",
+            patient_id=patient.id,
+            org_id=other_org.id,
+            status=ExamStatus.UPLOADED,
+            metadata_json={},
+        )
+        app_db.add(order)
+        app_db.flush()
+        uri = put_bytes(f"images/test/xorg-{order.id}.jpg", b"secret", content_type="image/jpeg")
+        img = ImageAsset(
+            order_id=order.id,
+            eye=Laterality.RIGHT,
+            storage_uri=uri,
+            source_format="jpg",
+        )
+        app_db.add(img)
+        app_db.commit()
+
+        r = client.get(f"/api/v1/orders/{order.id}/images/{img.id}/content", headers=auth)
+        assert r.status_code == 403
+
 
 # ==================================================================
 # 异步推理

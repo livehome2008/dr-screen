@@ -330,21 +330,34 @@ class RAGService:
         population: str | None = None,
         order_id: str | None = None,
         use_llm: bool = True,
+        include_contexts: bool = False,
     ) -> dict[str, Any]:
+        """自然语言问答。
+
+        `include_contexts=True` 时额外返回压缩后的 `contexts` 列表，
+        供 RAGAS 等评测使用（HTTP `/ask` 默认不带，避免泄漏长文本）。
+        """
         decision: SafetyDecision = classify_intent(question, audience)
         trace_id = None
 
+        def _pack(payload: dict[str, Any], contexts: list[str] | None = None) -> dict[str, Any]:
+            if include_contexts:
+                payload = {**payload, "contexts": list(contexts or [])}
+            return payload
+
         if decision.refused:
-            return {
-                "answer": decision.guidance or "该问题超出本系统可回答范围，请咨询眼科医师。",
-                "citations": [],
-                "confidence": 0.0,
-                "refused": True,
-                "refusal_reason": decision.reason,
-                "generator": "safety",
-                "degraded": False,
-                "trace_id": trace_id,
-            }
+            return _pack(
+                {
+                    "answer": decision.guidance or "该问题超出本系统可回答范围，请咨询眼科医师。",
+                    "citations": [],
+                    "confidence": 0.0,
+                    "refused": True,
+                    "refusal_reason": decision.reason,
+                    "generator": "safety",
+                    "degraded": False,
+                    "trace_id": trace_id,
+                }
+            )
 
         access = "patient" if audience == "patient" else "doctor"
         # 患者侧仅检索患教域 K7，避免混入医生域内容
@@ -357,29 +370,33 @@ class RAGService:
             top_k=settings.rerank_top_k,
         )
         if not hits:
-            return {
-                "answer": "知识库中未检索到可支撑该问题的条目，建议咨询专科医师以获得准确判断。",
-                "citations": [],
-                "confidence": 0.0,
-                "refused": True,
-                "refusal_reason": "检索置信度不足",
-                "generator": "static",
-                "degraded": True,
-                "trace_id": trace_id,
-            }
+            return _pack(
+                {
+                    "answer": "知识库中未检索到可支撑该问题的条目，建议咨询专科医师以获得准确判断。",
+                    "citations": [],
+                    "confidence": 0.0,
+                    "refused": True,
+                    "refusal_reason": "检索置信度不足",
+                    "generator": "static",
+                    "degraded": True,
+                    "trace_id": trace_id,
+                }
+            )
 
         # 患者侧若未命中 K7，不得回退到医生域（命名空间隔离硬约束）
         if audience == "patient" and not any(e.domain == "K7" for e, _ in hits):
-            return {
-                "answer": "该问题超出患教内容范围，建议咨询眼科医师以获得准确判断。",
-                "citations": [],
-                "confidence": 0.0,
-                "refused": True,
-                "refusal_reason": "患教域未命中",
-                "generator": "static",
-                "degraded": True,
-                "trace_id": trace_id,
-            }
+            return _pack(
+                {
+                    "answer": "该问题超出患教内容范围，建议咨询眼科医师以获得准确判断。",
+                    "citations": [],
+                    "confidence": 0.0,
+                    "refused": True,
+                    "refusal_reason": "患教域未命中",
+                    "generator": "static",
+                    "degraded": True,
+                    "trace_id": trace_id,
+                }
+            )
 
         snippets = [knowledge_index.compress(e, question) for e, _ in hits]
         citations = [
@@ -400,16 +417,19 @@ class RAGService:
 
         top_score = citations[0].score
         if top_score < settings.rag_min_relevance:
-            return {
-                "answer": "相关知识条目相关度不足，为避免误导不予作答，建议咨询专科医师。",
-                "citations": [c.to_dict() for c in citations],
-                "confidence": top_score,
-                "refused": True,
-                "refusal_reason": "检索置信度不足",
-                "generator": "static",
-                "degraded": True,
-                "trace_id": trace_id,
-            }
+            return _pack(
+                {
+                    "answer": "相关知识条目相关度不足，为避免误导不予作答，建议咨询专科医师。",
+                    "citations": [c.to_dict() for c in citations],
+                    "confidence": top_score,
+                    "refused": True,
+                    "refusal_reason": "检索置信度不足",
+                    "generator": "static",
+                    "degraded": True,
+                    "trace_id": trace_id,
+                },
+                snippets,
+            )
         out = generate_qa_text(
             question=question,
             context_snippets=snippets,
@@ -422,16 +442,19 @@ class RAGService:
             from app.rag.generator import truncate
 
             answer = truncate(answer, 300)
-        return {
-            "answer": answer,
-            "citations": [c.to_dict() for c in citations],
-            "confidence": min(0.95, top_score),
-            "refused": False,
-            "refusal_reason": decision.reason,
-            "generator": out.generator,
-            "degraded": out.degraded,
-            "trace_id": trace_id,
-        }
+        return _pack(
+            {
+                "answer": answer,
+                "citations": [c.to_dict() for c in citations],
+                "confidence": min(0.95, top_score),
+                "refused": False,
+                "refusal_reason": decision.reason,
+                "generator": out.generator,
+                "degraded": out.degraded,
+                "trace_id": trace_id,
+            },
+            snippets,
+        )
 
 
 rag_service = RAGService()

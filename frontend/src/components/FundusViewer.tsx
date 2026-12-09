@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
+import { api } from '../api'
 
 interface Lesion {
   id?: string
@@ -22,6 +23,7 @@ const COLORS: Record<string, string> = {
 }
 
 interface Props {
+  /** 相对 `/api/v1` 的取图路径，或 http(s) URL。不要传 storage_uri。 */
   imageUrl?: string
   lesions: Lesion[]
   onSelectLesion?: (l: Lesion) => void
@@ -40,12 +42,57 @@ export default function FundusViewer({
   const wrapRef = useRef<HTMLDivElement>(null)
   const [natural, setNatural] = useState({ w: 1024, h: 1024 })
   const [hover, setHover] = useState<Lesion | null>(null)
+  const [displayUrl, setDisplayUrl] = useState<string>('')
 
   useEffect(() => {
-    if (!imageUrl) return
-    const img = new Image()
-    img.onload = () => setNatural({ w: img.naturalWidth, h: img.naturalHeight })
-    img.src = imageUrl
+    if (!imageUrl) {
+      setDisplayUrl('')
+      return
+    }
+
+    let cancelled = false
+    let objectUrl: string | undefined
+
+    async function load() {
+      try {
+        // 鉴权 API 路径：必须带 Bearer，不能直接塞进 <img src>
+        const needsAuth =
+          imageUrl!.startsWith('/orders/') ||
+          imageUrl!.startsWith('/api/') ||
+          (imageUrl!.includes('/images/') && imageUrl!.includes('/content'))
+
+        if (needsAuth) {
+          const path = imageUrl!.startsWith('/api/v1/')
+            ? imageUrl!.slice('/api/v1'.length)
+            : imageUrl!
+          const { data } = await api.get(path, { responseType: 'blob' })
+          if (cancelled) return
+          objectUrl = URL.createObjectURL(data)
+          const img = new Image()
+          img.onload = () => {
+            if (!cancelled) setNatural({ w: img.naturalWidth, h: img.naturalHeight })
+          }
+          img.src = objectUrl
+          setDisplayUrl(objectUrl)
+          return
+        }
+
+        const img = new Image()
+        img.onload = () => {
+          if (!cancelled) setNatural({ w: img.naturalWidth, h: img.naturalHeight })
+        }
+        img.src = imageUrl!
+        setDisplayUrl(imageUrl!)
+      } catch {
+        if (!cancelled) setDisplayUrl('')
+      }
+    }
+
+    void load()
+    return () => {
+      cancelled = true
+      if (objectUrl) URL.revokeObjectURL(objectUrl)
+    }
   }, [imageUrl])
 
   function locate(l: Lesion) {
@@ -85,9 +132,9 @@ export default function FundusViewer({
           if (best) locate(best)
         }}
       >
-        {imageUrl ? (
+        {displayUrl ? (
           <img
-            src={imageUrl}
+            src={displayUrl}
             alt="fundus"
             style={{ width: '100%', height: '100%', objectFit: 'contain', display: 'block' }}
           />
@@ -107,49 +154,34 @@ export default function FundusViewer({
         )}
 
         {showHeatmap &&
-          lesions.map((l, i) => {
-            const id = l.id ?? `${l.type}-${l.x}`
-            const active = Boolean(selectedLesionId) && selectedLesionId === l.id
-            const color = COLORS[l.type] || '#22c55e'
+          lesions.map((l) => {
+            const id = `${l.id ?? l.type}-${l.x}`
+            const selected = selectedLesionId === l.id || hover === l
             return (
               <div
-                key={id + i}
+                key={id}
                 data-lesion={id}
+                title={`${l.type} ${Math.round(l.confidence * 100)}%`}
                 onMouseEnter={() => setHover(l)}
                 onMouseLeave={() => setHover(null)}
+                onClick={(e) => {
+                  e.stopPropagation()
+                  locate(l)
+                }}
                 style={{
                   position: 'absolute',
                   left: `${(l.x / natural.w) * 100}%`,
                   top: `${(l.y / natural.h) * 100}%`,
                   width: `${(l.w / natural.w) * 100}%`,
                   height: `${(l.h / natural.h) * 100}%`,
-                  border: `2px solid ${active ? '#fff' : color}`,
-                  background: active ? `${color}55` : 'transparent',
-                  boxShadow: active ? `0 0 0 2px ${color}` : 'none',
-                  borderRadius: 2,
-                  pointerEvents: 'none',
+                  border: `2px solid ${COLORS[l.type] || '#fff'}`,
+                  boxShadow: selected ? `0 0 0 2px ${COLORS[l.type] || '#fff'}` : undefined,
+                  background: selected ? 'rgba(255,255,255,0.08)' : 'transparent',
+                  pointerEvents: 'auto',
                 }}
               />
             )
           })}
-
-        {hover && (
-          <div
-            style={{
-              position: 'absolute',
-              left: 8,
-              bottom: 8,
-              background: 'rgba(0,0,0,.72)',
-              color: '#fff',
-              fontSize: 12,
-              padding: '4px 8px',
-              borderRadius: 4,
-            }}
-          >
-            {hover.type} · {hover.quadrant ?? '-'} · conf {Number(hover.confidence).toFixed(2)}
-            {hover.near_macula ? ' · 近黄斑' : ''}
-          </div>
-        )}
       </div>
     </div>
   )

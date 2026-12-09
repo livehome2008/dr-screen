@@ -1,6 +1,6 @@
 .PHONY: help install dev seed knowledge test ci start start-docker stop stop-docker lint format api web check docker-build docker-up docker-down clean \
 	weights datasets evaluate register promote registry \
-	kb-validate kb-governance kb-due kb-snapshot kb-export \
+	kb-validate kb-governance kb-due kb-snapshot kb-export rag-eval \
 	migrate migrate-status migrate-check migrate-new migrate-downgrade migrate-sql \
 	vectors-status vectors-check vectors-sync vectors-prune test-vector-integration
 
@@ -88,6 +88,9 @@ kb-snapshot: ## 创建知识库版本快照（FR-6-07）
 
 kb-export: ## 导出当前索引为语料基线（make kb-export OUT=knowledge/entries.jsonl）
 	cd backend && .venv/bin/python -m app.kb export --out $(or $(OUT),knowledge/entries.jsonl)
+
+rag-eval: ## 用 RAGAS 评测当前 RAG（make rag-eval；需 pip install -e ".[eval]"）
+	cd backend && DR_KB_ROOT=$${DR_KB_ROOT:-$(CURDIR)/knowledge} DR_STORAGE_ROOT=$${DR_STORAGE_ROOT:-$(CURDIR)/data} DR_DATABASE_URL=$${DR_DATABASE_URL:-sqlite:///$(CURDIR)/backend/drscreen-ragas.db} .venv/bin/python -m app.rag.eval_ragas $(ARGS)
 
 # ---------- 数据库迁移（Alembic） ----------
 

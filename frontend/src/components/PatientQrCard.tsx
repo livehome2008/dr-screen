@@ -20,12 +20,10 @@ import { api } from '../api'
  * 提前发出去会让患者拿到一份随后被改掉的报告。
  * 所以这里用 `signed` 控制按钮可用性，且后端也会再挡一次（409）。
  *
- * ## 为什么用链接而不是二维码图片
+ * ## 链接形态
  *
- * 这里给出的是**可复制的链接**，不是二维码图片。
- * 二维码图片需要引入生成库并把链接编码进去，而患者扫码的落地页
- * （H5）本来就不在本仓库范围内 —— 医院侧通常有既有的患者端 H5。
- * 所以这里输出链接，让医师自己贴进既有的二维码生成/打印流程。
+ * 生成的是本仓库患者端 H5 地址：`{origin}/patient/report?token=...`。
+ * 医师可复制后贴进院内二维码打印流程，或直接发给患者打开。
  */
 export default function PatientQrCard({
   orderId,
@@ -40,9 +38,10 @@ export default function PatientQrCard({
   async function generate() {
     setLoading(true)
     try {
-      // base_url 留空 —— 后端会返回纯 token 路径，由医院侧决定域名。
+      // 把当前前端 origin 传给后端，拼出可直接打开的 H5 链接
+      // （/patient/report?token=...）。医院另有域名时再改 base_url。
       const { data } = await api.get(`/patient/orders/${orderId}/qr`, {
-        params: { base_url: '' },
+        params: { base_url: window.location.origin },
       })
       const link = data?.url ?? data?.link ?? data?.token ?? ''
       if (!link) {

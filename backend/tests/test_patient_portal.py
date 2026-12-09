@@ -818,3 +818,30 @@ class TestDoctorTokenIssuance:
         token = issue_token("no-such-order")
         r = client.get(f"/api/v1/patient/reports/{token}/verify")
         assert r.status_code == 404
+
+    def test_patient_ask_ok(self, client, app_db, order, report):
+        """患者令牌可以提问；强制走患者侧，且不返回 citations。"""
+        token = issue_token(order.id)
+        r = client.post(
+            f"/api/v1/patient/reports/{token}/ask",
+            json={"question": "复查前要注意什么"},
+        )
+        assert r.status_code == 200, r.text
+        body = r.json()
+        assert "answer" in body
+        assert "citations" not in body
+
+    def test_patient_ask_rejects_empty(self, client, app_db, order, report):
+        token = issue_token(order.id)
+        r = client.post(
+            f"/api/v1/patient/reports/{token}/ask",
+            json={"question": "  "},
+        )
+        assert r.status_code == 422
+
+    def test_patient_ask_bad_token_404(self, client):
+        r = client.post(
+            "/api/v1/patient/reports/garbage/ask",
+            json={"question": "复查前要注意什么"},
+        )
+        assert r.status_code == 404

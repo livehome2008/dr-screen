@@ -207,7 +207,18 @@ QWK ≥ 0.75、referable 灵敏度 ≥ 0.85、特异度 ≥ 0.85、ECE ≤ 0.15�
 
 任一项不通过即拒绝上线，并给出缺什么、差多少。
 
-### 4.2 向量存储（pgvector / Milvus）
+### 4.2 RAGAS 评测当前 RAG
+
+```bash
+cd backend && .venv/bin/pip install -e ".[eval]"
+make rag-eval
+# 评判 LLM 可用时（DR_LLM_BASE_URL）会额外跑 faithfulness / answer_relevancy / context_*：
+# make rag-eval ARGS='--require-judge'
+```
+
+评测集：`knowledge/eval/rag_qa.jsonl`；报告：`knowledge/eval/ragas_report.json`。
+
+### 4.3 向量存储（pgvector / Milvus）
 
 知识库的向量检索后端可插拔，默认 `memory`（进程内，零依赖）：
 
@@ -293,7 +304,8 @@ docker compose -f deploy/docker-compose.yml up -d --build
   **剩下的是与真实 HIS/PACS 对字段布局** —— 不同医院的 HL7 字段位置
   与 DICOM tag 用法差异很大，`HL7_FIELD_POSITIONS` 大概率要按对方调整。
   另：FHIR 侧只有资源构造层，未对接真实 FHIR 服务器。
-- **患者端 H5 小程序**未包含（后端已按患者侧红线路径实现问答接口）。
+- **患者端 H5**已在本仓库落地：`/patient/report?token=...`（通俗版报告 + 溯源校验 + 患教问答）。外接院方既有小程序时，同一套令牌 API 可复用。
+- **对象存储**：未配 `DR_S3_*` 时走本地盘；配齐后影像 URI 为 `s3://…`（MinIO / S3），见 `app/core/storage.py`。需 `pip install 'dr-screen-backend[storage]'`。
 - **真实设备的免散瞳拍摄 SOP**需按最终硬件规格校准 `app/imaging/preprocess.py` 中的视盘定位阈值。
 
 ---

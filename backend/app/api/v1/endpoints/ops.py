@@ -55,6 +55,7 @@ def health(db: Session = Depends(get_db)) -> HealthOut:
         redis_status = "unavailable"
 
     from app.ai.service import ai_service
+    from app.core.storage import storage_backend_name
 
     return HealthOut(
         status="ok" if db_status == "ok" else "degraded",
@@ -64,6 +65,7 @@ def health(db: Session = Depends(get_db)) -> HealthOut:
         engines=ai_service.engines(),
         kb_version=settings.kb_version,
         time=datetime.now(UTC),
+        storage=storage_backend_name(),
     )
 
 

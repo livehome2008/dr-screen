@@ -63,6 +63,11 @@ llm = [
 obs = [
     "prometheus-client>=0.20",
 ]
+# 对象存储（S3 / MinIO）。未安装时只能走本地盘；
+# 配了 DR_S3_ENDPOINT 却没装这个包会在启动时明确报错。
+storage = [
+    "boto3>=1.34",
+]
 # 向量存储后端（二选一，缺失时自动降级到内存实现）
 #
 # pgvector 后端走**原生 SQL**（CAST(:vec AS vector)），
@@ -92,8 +97,19 @@ dev = [
     # 部署配置校验测试用（compose 是 YAML）
     "pyyaml>=6.0",
 ]
+# RAGAS 评测（`python -m app.rag.eval_ragas` / `make rag-eval`）
+# 评判 LLM 走 DR_LLM_BASE_URL；不可用时仍可跑 rouge / non_llm_context_recall。
+eval = [
+    "ragas>=0.3,<0.5",
+    "datasets>=2.19",
+    "langchain-openai>=0.2",
+    "langchain-community>=0.3",
+    "langchain-core>=0.3",
+    "rouge_score>=0.1.2",
+    "rapidfuzz>=3.0",
+]
 all = [
-    "dr-screen-backend[ai,rag,llm,obs,vectors,dev]",
+    "dr-screen-backend[ai,rag,llm,obs,vectors,storage,dev,eval]",
 ]
 
 [tool.setuptools.packages.find]

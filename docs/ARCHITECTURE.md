@@ -296,7 +296,7 @@ if not any(r in allowed for r in roles):
 3. ~~**Alembic 基线**：接管 schema 管理~~ → **机制已建成**（见 §11），**剩下的是后续每次改表都走迁移流程**
 4. ~~**Milvus/pgvector 接入**：`rag/store.py` 的 `KnowledgeIndex` 已抽象为可替换接口~~ → **机制已建成**（见 §12），**剩下的是部署真正的向量库并做容量规划**
 5. ~~**Redis 任务队列**：把推理改为异步任务 + SSE 推送~~ → **机制已建成**（见 §14.1），**剩下的是 WebSocket 替代 SSE + 横向扩缩容**
-6. ~~**患者端 H5**：后端患者侧接口已就绪~~ → **患者端后端已建成**（见 §14.2），**剩下的是 H5 前端页面 + 短信网关**
+6. ~~**患者端 H5**：后端患者侧接口已就绪~~ → **患者端后端 + 本仓库 H5 落地页已建成**（`/patient/report?token=...`，见 §14.2），**剩下的是短信网关（外接）**
 7. ~~**真实 PACS 联调**：DICOM SCP（pynetdicom）+ HL7 MLLP~~ → **机制已建成**（C-STORE 见 §14.4、C-FIND 工作列表见 §14.5），**剩下的是与真实 HIS/PACS 对字段布局并完成验收测试**
 8. ~~**模型校准**：接入 ECE/可靠性曲线，用真实复核数据做温度标定~~ → **机制已建成**（见 §14.3），**剩下的是接入真实复核数据**
 
@@ -1742,14 +1742,16 @@ API 请求线程与 worker 线程并发写，撞上 SQLite 的**库级**写锁�
 `run_inference` 被两条路径**共用**，所以分级结果、风险分、
 临床规则在同步与异步下**必然一致** —— 这是抽离它的全部意义。
 
-### 14.2 患者端 H5 后端（§8 第 6 项）
+### 14.2 患者端 H5（§8 第 6 项）
 
-**形态**：`app/patient/service.py` + `app/api/v1/endpoints/patient.py`。
+**形态**：`app/patient/service.py` + `app/api/v1/endpoints/patient.py` +
+前端 `PatientReportPage`（路由 `/patient/report?token=...`，**不走**医师 JWT）。
 
 | 端点 | 鉴权 | 说明 |
 |---|---|---|
 | `GET /patient/reports/{token}` | 限时令牌 | 患者看**通俗版**报告 |
 | `GET /patient/reports/{token}/verify` | 限时令牌 | 逐项溯源校验 |
+| `POST /patient/reports/{token}/ask` | 限时令牌 | 患教问答（强制 audience=patient，不回 citations） |
 | `POST /patient/reports/{order_id}/token` | RBAC（眼科/全科） | 医师签发患者令牌 |
 | `GET /patient/orders/{order_id}/qr` | RBAC | 二维码内容（FR-5-05） |
 

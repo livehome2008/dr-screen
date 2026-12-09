@@ -15,7 +15,7 @@ WORKDIR /app
 COPY backend/pyproject.toml ./backend/pyproject.toml
 COPY backend/app ./backend/app
 RUN pip install --upgrade pip \
-    && pip install "./backend[dev]"
+    && pip install "./backend[dev,storage]"
 
 # ---------- 代码层 ----------
 COPY backend ./backend

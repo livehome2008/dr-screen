@@ -45,6 +45,12 @@ services:
       DR_DATABASE_URL: postgresql+psycopg://drscreen:drscreen@postgres:5432/dr_screen
       DR_REDIS_URL: redis://redis:6379/0
       DR_STORAGE_ROOT: /app/data
+      # 对象存储（可选）：.env 里配了 DR_S3_* 就会走 MinIO/S3。
+      # 未配时继续写本地卷。
+      DR_S3_ENDPOINT: ${DR_S3_ENDPOINT:-}
+      DR_S3_BUCKET: ${DR_S3_BUCKET:-dr-screen}
+      DR_S3_ACCESS_KEY: ${DR_S3_ACCESS_KEY:-}
+      DR_S3_SECRET_KEY: ${DR_S3_SECRET_KEY:-}
       # schema 由 migrate 服务管理，api 只校验不修改
       # 注意：YAML 里裸的 off/yes/no 会被解析成布尔值，必须加引号
       DR_AUTO_MIGRATE: "off"
@@ -90,12 +96,17 @@ services:
       DR_DATABASE_URL: postgresql+psycopg://drscreen:drscreen@postgres:5432/dr_screen
       DR_REDIS_URL: redis://redis:6379/0
       DR_STORAGE_ROOT: /app/data
+      DR_S3_ENDPOINT: ${DR_S3_ENDPOINT:-}
+      DR_S3_BUCKET: ${DR_S3_BUCKET:-dr-screen}
+      DR_S3_ACCESS_KEY: ${DR_S3_ACCESS_KEY:-}
+      DR_S3_SECRET_KEY: ${DR_S3_SECRET_KEY:-}
       DR_AUTO_MIGRATE: "off"
       DR_VECTOR_STORE: "pgvector"
       DR_VECTOR_DIM: "1024"
-    # **必须与 api 挂同一个卷** —— 影像文件由 api 落盘，
-    # worker 要能读到同一批文件才能推理。漏挂这个卷的表现是
-    # worker 报 "No such file or directory: /app/data/images/..."。
+    # 本地盘模式：**必须与 api 挂同一个卷** —— 影像由 api 落盘，
+    # worker 要能读到同一批文件。漏挂的表现是
+    # "No such file or directory: /app/data/images/..."。
+    # S3 模式不依赖共享卷（URI 是 s3://），但挂着也无害。
     volumes:
       - drscreen-data:/app/data
     command: ["python", "-m", "app.workers"]
@@ -142,13 +153,20 @@ services:
     volumes:
       - drscreen-redis:/data
 
-  # minio 在当前环境不可用（Docker Hub 不可达，且官方二进制下载 410），
-  # 因此放进独立的 compose profile：默认不启动。
+  # MinIO（S3 兼容对象存储）。默认在 `obs` profile，不强制启动。
   #
-  # 需要说明的是：DR-Screen 当前的影像/报告落盘走本地卷（DR_STORAGE_ROOT），
-  # config.py 里的 s3_* 只是预留配置，代码里没有任何运行时调用。
-  # 所以 minio 不启动不影响功能；将来真正接上 S3 存储时再启用：
-  #   docker compose -f deploy/docker-compose.yml --profile obs up -d minio
+  # 启用方式：
+  #   docker compose -f deploy/docker-compose.yml --profile obs up -d
+  #
+  # 启用后给 api / worker 配上：
+  #   DR_S3_ENDPOINT=http://minio:9000
+  #   DR_S3_BUCKET=dr-screen
+  #   DR_S3_ACCESS_KEY=minioadmin
+  #   DR_S3_SECRET_KEY=minioadmin
+  # 并安装 `pip install 'dr-screen-backend[storage]'`（镜像已含可选依赖时跳过）。
+  #
+  # 配好后影像走 s3:// URI，api 与 worker **不再依赖共享数据卷**
+  # 才能互相读到图（本地盘模式仍要挂同一个 volume）。
   minio:
     image: minio/minio:latest
     container_name: dr-screen-minio
@@ -163,6 +181,11 @@ services:
       - "9001:9001"
     volumes:
       - drscreen-minio:/data
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:9000/minio/health/live"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
 
   web:
     build:

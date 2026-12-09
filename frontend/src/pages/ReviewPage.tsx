@@ -103,7 +103,7 @@ export default function ReviewPage() {
         <Col span={8}>
           <Card title="眼底图像与病灶叠加">
             <FundusViewer
-              imageUrl={data?.images?.[0]?.storage_uri}
+              imageUrl={data?.images?.[0]?.content_url}
               lesions={lesions}
               onSelectLesion={setSelectedLesion}
               selectedLesionId={selectedLesion?.id}

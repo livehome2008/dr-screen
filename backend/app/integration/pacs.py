@@ -224,19 +224,41 @@ def storage_path_for(root: Path, meta: dict[str, Any]) -> Path:
 
 
 def write_dataset(root: Path, meta: dict[str, Any], payload: bytes) -> StoredImage:
-    """把数据集写到磁盘，返回存储元信息。
+    """把数据集写入对象存储，返回存储元信息。
 
     ## 幂等
 
-    同一 SOP Instance UID 重复到达时**覆盖同一路径** ——
-    不产生重复文件，也不产生重复检查单。
+    同一 SOP Instance UID 重复到达时**覆盖同一键** ——
+    不产生重复对象，也不产生重复检查单。
     这就是 DICOM 侧的幂等键（对照 `adapters.idempotency_key`）。
+
+    ## 本地 vs S3
+
+    - 未配 S3：写到传入的 `root`（测试传 tmp_path；生产传 dicom/）
+    - 已配 S3：走全局对象存储，`storage_path` 变成 `s3://bucket/key`
+      —— api / worker 不再依赖共享卷才能读到影像
     """
     import hashlib
 
-    path = storage_path_for(root, meta)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_bytes(payload)
+    from app.core.storage import S3ObjectStore, dicom_key, get_store
+
+    patient = sanitize_uid(meta.get("patient_id"), fallback="unknown-patient")
+    study = sanitize_uid(meta.get("study_instance_uid"), fallback="unknown-study")
+    sop = sanitize_uid(meta.get("sop_instance_uid"), fallback="unknown-sop")
+
+    store = get_store()
+    if isinstance(store, S3ObjectStore):
+        uri = store.put(
+            dicom_key(patient, study, sop),
+            payload,
+            content_type="application/dicom",
+        )
+        storage_path = uri
+    else:
+        path = storage_path_for(root, meta)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(payload)
+        storage_path = str(path)
 
     return StoredImage(
         sop_instance_uid=meta.get("sop_instance_uid", ""),
@@ -249,7 +271,7 @@ def write_dataset(root: Path, meta: dict[str, Any], payload: bytes) -> StoredIma
         study_date=meta.get("study_date", ""),
         study_time=meta.get("study_time", ""),
         study_id=meta.get("study_id", ""),
-        storage_path=str(path),
+        storage_path=storage_path,
         sha256=hashlib.sha256(payload).hexdigest(),
         size_bytes=len(payload),
         calling_aet=meta.get("calling_aet", ""),

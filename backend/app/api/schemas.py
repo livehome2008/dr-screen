@@ -138,6 +138,9 @@ class ImageOut(ORMModel):
     id: str
     eye: Laterality
     storage_uri: str
+    #: 浏览器可请求的鉴权取图路径（相对 `/api/v1`）。
+    #: 前端绝不能把 `storage_uri`（local:// / s3:// / 绝对路径）直接塞进 `<img>`。
+    content_url: str | None = None
     width: int | None
     height: int | None
     quality: dict[str, Any]
@@ -408,6 +411,8 @@ class HealthOut(BaseModel):
     engines: dict[str, Any]
     kb_version: str
     time: datetime
+    #: 对象存储后端：`local` 或 `s3`（MinIO / AWS S3）
+    storage: str = "local"
 
 
 DRGradeInfo = DRGrade

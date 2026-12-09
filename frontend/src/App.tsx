@@ -14,6 +14,7 @@ import CapturePage from './pages/CapturePage'
 import KnowledgePage from './pages/KnowledgePage'
 import QualityPage from './pages/QualityPage'
 import Patient3DPage from './pages/Patient3DPage'
+import PatientReportPage from './pages/PatientReportPage'
 
 const NAV = [
   { key: '/worklist', icon: <FileSearchOutlined />, label: '阅片工作台' },
@@ -23,7 +24,7 @@ const NAV = [
   { key: '/three', icon: <EyeOutlined />, label: '3D 患教' },
 ]
 
-export default function App() {
+function ClinicianApp() {
   const token = localStorage.getItem('dr_token')
   const nav = useNavigate()
   const loc = useLocation()
@@ -72,4 +73,19 @@ export default function App() {
       </Layout.Content>
     </Layout>
   )
+}
+
+export default function App() {
+  const loc = useLocation()
+  // 患者端 H5：扫码落地，**不要求**医师 JWT。
+  // 必须放在 ClinicianApp 之前 —— 否则会被 LoginPage 拦住。
+  if (loc.pathname.startsWith('/patient')) {
+    return (
+      <Routes>
+        <Route path="/patient/report" element={<PatientReportPage />} />
+        <Route path="/patient/*" element={<Navigate to="/patient/report" replace />} />
+      </Routes>
+    )
+  }
+  return <ClinicianApp />
 }

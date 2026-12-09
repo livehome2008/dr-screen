@@ -177,7 +177,12 @@ def get_order(
             comorbidities=order.patient.comorbidities or [],
             hba1c=order.patient.hba1c,
         ).model_dump(),
-        "images": [ImageOut.model_validate(i).model_dump() for i in order.images],
+        "images": [
+            ImageOut.model_validate(i)
+            .model_copy(update={"content_url": f"/orders/{order.id}/images/{i.id}/content"})
+            .model_dump()
+            for i in order.images
+        ],
         "findings": [
             {
                 "dr_grade": f.dr_grade,
@@ -223,6 +228,55 @@ def get_order(
     }
 
 
+@router.get("/{order_id}/images/{image_id}/content")
+def get_image_content(
+    order_id: str,
+    image_id: str,
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+):
+    """按鉴权流式返回影像字节（阅片端 `<img>` 用）。
+
+    ## 为什么不能把 `storage_uri` 直接给前端
+
+    `storage_uri` 可能是：
+    - 绝对本地路径（浏览器打不开）
+    - `local://…` / `s3://…`（浏览器更打不开）
+
+    所以阅片端必须走这条受 RBAC + 机构隔离保护的取图接口，
+    再由前端用带 Bearer 的请求换成 blob URL。
+    """
+    from fastapi.responses import Response
+
+    from app.core.storage import get_bytes
+
+    order = db.get(ExamOrder, order_id)
+    if not order:
+        raise HTTPException(status_code=404, detail="检查单不存在")
+    assert_org_scope(user, order.org_id)
+
+    asset = db.get(ImageAsset, image_id)
+    if asset is None or asset.order_id != order.id:
+        raise HTTPException(status_code=404, detail="影像不存在")
+
+    try:
+        data = get_bytes(asset.storage_uri)
+    except Exception as exc:
+        raise HTTPException(status_code=404, detail="影像文件不可用") from exc
+
+    fmt = (asset.source_format or "").lower()
+    media = {
+        "jpg": "image/jpeg",
+        "jpeg": "image/jpeg",
+        "png": "image/png",
+        "tif": "image/tiff",
+        "tiff": "image/tiff",
+        "dcm": "application/dicom",
+        "dicom": "application/dicom",
+    }.get(fmt, "application/octet-stream")
+    return Response(content=data, media_type=media)
+
+
 @router.post("/{order_id}/images", response_model=UploadResponse)
 async def upload_image(
     order_id: str,
@@ -247,13 +301,24 @@ async def upload_image(
     if len(content) > settings.upload_max_mb * 1024 * 1024:
         raise HTTPException(status_code=413, detail="文件超过大小限制")
 
-    img_dir = settings.image_path / order.id
-    img_dir.mkdir(parents=True, exist_ok=True)
-    dest = img_dir / f"{datetime.now(UTC).strftime('%Y%m%d%H%M%S%f')}{suffix}"
-    dest.write_bytes(content)
+    from app.core.storage import image_key, materialize, put_bytes
 
-    # 预处理 + 质控
-    result = pipeline.run(str(dest))
+    filename = f"{datetime.now(UTC).strftime('%Y%m%d%H%M%S%f')}{suffix}"
+    key = image_key(order.id, filename)
+    content_type = {
+        ".jpg": "image/jpeg",
+        ".jpeg": "image/jpeg",
+        ".png": "image/png",
+        ".tif": "image/tiff",
+        ".tiff": "image/tiff",
+        ".dcm": "application/dicom",
+        ".dicom": "application/dicom",
+    }.get(suffix)
+    storage_uri = put_bytes(key, content, content_type=content_type)
+
+    # 预处理 + 质控（OpenCV/Pillow 需要本地路径 → materialize）
+    with materialize(storage_uri, suffix=suffix) as local_path:
+        result = pipeline.run(str(local_path))
     prep = result.prep
     assert prep is not None
     quality = result.quality
@@ -269,7 +334,7 @@ async def upload_image(
         eye=laterality,
         modality=prep.meta.get("modality", "JPEG"),
         source_format=suffix.lstrip("."),
-        storage_uri=str(dest),
+        storage_uri=storage_uri,
         width=prep.meta.get("processed_size", [None, None])[0],
         height=prep.meta.get("processed_size", [None, None])[1],
         preprocessing=prep.meta,
