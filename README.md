@@ -31,14 +31,14 @@
 dr_screen/
 ├── backend/                     FastAPI 后端
 │   ├── app/
-│   │   ├── core/                配置 / DB / 日志 / 安全认证 / RBAC
+│   │   ├── core/                配置 / DB / 日志 / 安全 / RBAC / storage / langfuse_tracing
 │   │   ├── models/entities.py   全部领域模型（含状态机 ALLOWED_TRANSITIONS）
 │   │   ├── imaging/preprocess.py  M1 去伪影、黑边裁剪、视盘黄斑定位、象限划分
 │   │   ├── iqa/assessor.py      M2 五类缺陷检测 + 可执行重拍话术
 │   │   ├── ai/service.py        AI 能力门面（YOLOv8/ConvNeXt/SegFormer + 回退）
 │   │   ├── grading/rules.py     4:2:1 规则引擎（可计算、可审计）
 │   │   ├── grading/decision.py  规则×模型融合、DME 判定、置信度校准
-│   │   ├── rag/                 RAG 中枢（K1–K9 / 混合检索 / RRF / 受控生成 / 红线拒答）
+│   │   ├── rag/                 RAG 中枢 + eval_ragas 评测入口
 │   │   ├── kb/                  知识库治理（双人复核 / 职责分离 / 到期复审 / 版本快照）
 │   │   ├── report/service.py    M5 结构化报告（12 槽位模板）
 │   │   ├── workflow/service.py  复核 / 电子签名 / 双人复核 / 偏差样本
@@ -47,17 +47,23 @@ dr_screen/
 │   │   ├── audit/service.py     审计哈希链（防篡改）
 │   │   ├── integration/         DICOM C-STORE/C-FIND SCP / HL7 MLLP / FHIR R4 适配器
 │   │   ├── three/mapping.py     2D→3D 球面映射（示意，不出测量值）
-│   │   ├── pipeline.py          端到端推理流水线
+│   │   ├── pipeline.py          端到端推理流水线（含 Prometheus 打点）
 │   │   ├── registry/            模型注册与上线闸门（权重清单 / 数据集校验 / 评测指标）
 │   │   ├── seed/                种子数据 + 知识库语料
-│   │   └── api/v1/endpoints/    REST 端点
+│   │   └── api/v1/endpoints/    REST（含 metrics / patient / orders 鉴权取图）
 │   └── tests/                   单元 + 集成测试
 ├── frontend/                    React + AntD + Three.js
-│   └── src/{pages,components,three}
+│   └── src/{pages,components,three}   # 含 PatientReportPage 患者端 H5
 ├── knowledge/                   知识库语料（entries.jsonl）
+│   └── eval/                    RAGAS 评测集与报告（rag_qa.jsonl）
 ├── models/                      模型权重 + manifest.json（权重登记清单）
 ├── datasets/                    注册数据集 + manifest.json（数据集登记清单）
-├── deploy/                      Dockerfile / compose / nginx / AutoDL 脚本
+├── deploy/
+│   ├── docker-compose.yml       主栈（API / PG / Redis / Nginx / Prometheus / Grafana；MinIO 在 obs profile）
+│   ├── docker-compose.langfuse.yml  自建 Langfuse（独立网络与端口）
+│   ├── prometheus.yml           双目标抓取（compose api + 宿主机 uvicorn）
+│   ├── grafana/provisioning/    Grafana 预置 Prometheus 数据源
+│   └── …                        Dockerfile / nginx / AutoDL 脚本
 ├── docs/                        架构与部署文档
 └── .env.example
 ```
@@ -216,9 +222,60 @@ make rag-eval
 # make rag-eval ARGS='--require-judge'
 ```
 
-评测集：`knowledge/eval/rag_qa.jsonl`；报告：`knowledge/eval/ragas_report.json`。
+- 入口：`python -m app.rag.eval_ragas`（`make rag-eval`）
+- 评测集：`knowledge/eval/rag_qa.jsonl`
+- 报告：`knowledge/eval/ragas_report.json`
+- 无评判 LLM 时跑 NonLLM 指标（refusal / citation / context_recall / rouge 等），不依赖云端
 
-### 4.3 向量存储（pgvector / Milvus）
+### 4.3 Langfuse（RAG / LLM 追踪，Docker 自建）
+
+本仓**只接自建 Langfuse**（`TELEMETRY_ENABLED=false`，不连云端）。
+编排与主栈隔离：`deploy/docker-compose.langfuse.yml`，UI 映射到 **`:3100`**（避开 Grafana `:3000`；
+其内部 MinIO 宿主机端口为 **`:9190`**，避开 Prometheus `:9090`）。
+
+```bash
+make langfuse-up                                 # 或 docker compose -f deploy/docker-compose.langfuse.yml up -d
+cd backend && .venv/bin/pip install -e ".[obs]"  # langfuse SDK
+# .env.example 已预置本机密钥（与 compose 的 LANGFUSE_INIT_* 一致）
+# 需先起 API，再：
+curl -s localhost:8000/api/v1/health/langfuse
+make langfuse-down                               # 停栈（保留数据卷）
+```
+
+| 项 | 值 |
+|---|---|
+| UI | http://127.0.0.1:3100 |
+| 账号 | `admin@dr-screen.local` / `drscreen` |
+| Key | `pk-lf-dr-screen-local` / `sk-lf-dr-screen-local-secret` |
+| 追踪 | `rag.ask` / `rag.build_report`；`/ask` 响应含 `trace_id` 可回链 |
+| 降级 | 未装 `[obs]`、自建未起或上报失败 → **no-op**，不阻断问答/报告 |
+
+实现：`app/core/langfuse_tracing.py`；健康检查：`GET /api/v1/health/langfuse`。
+
+### 4.4 Prometheus / Grafana（本地 Docker）
+
+主栈 compose 内已含 Prometheus + Grafana；本地也可只起观测组件：
+
+```bash
+cd backend && .venv/bin/pip install -e ".[obs]"   # prometheus-client
+make prometheus-up                               # :9090 Prometheus / :3000 Grafana
+# Grafana：admin / drscreen；数据源已预置（deploy/grafana/provisioning/）
+curl -s localhost:8000/api/v1/metrics | head     # 需先起 API；**故意匿名**以便抓取
+make prometheus-down
+```
+
+| 项 | 说明 |
+|---|---|
+| 抓取配置 | `deploy/prometheus.yml`：`api:8000`（compose）+ `host.docker.internal:8000`（本机 uvicorn） |
+| 指标 | `dr_inference_total{engine=…}`、`dr_inference_latency_seconds`、`dr_grade_total{grade=…}` |
+| 打点 | `pipeline` 推理完成后调用 `observe_inference`（进程内 Counter/Histogram） |
+| Grafana | Explore → Prometheus → 查询如 `dr_inference_total`；暂无预置 Dashboard |
+| 安全 | `/api/v1/metrics` 不鉴权，生产勿对公网暴露 |
+
+典型验证：对本机 API 走一遍 **登录 → 建单 → 上传 → `/infer`**，等一次 scrape（约 15s），
+在 Prometheus Graph 或 Grafana Explore 查 `dr_inference_total` / `up{job="dr-screen-api-host"}`。
+
+### 4.5 向量存储（pgvector / Milvus）
 
 知识库的向量检索后端可插拔，默认 `memory`（进程内，零依赖）：
 
@@ -261,7 +318,24 @@ cp .env.example .env
 docker compose -f deploy/docker-compose.yml up -d --build
 ```
 
-拉起：API(8000) + PostgreSQL(16) + Redis(7) + MinIO + Nginx 前端(80) + Prometheus + Grafana。
+主栈拉起：API(8000) + PostgreSQL(16) + Redis(7) + Nginx 前端(80) + **Prometheus(9090)** + **Grafana(3000)**。
+MinIO 在 compose 的 **`obs` profile**（默认不起）：`docker compose -f deploy/docker-compose.yml --profile obs up -d`。
+
+Langfuse **不在主栈里**（独立 compose，避免抢 3000 / Redis / Postgres）：
+
+```bash
+make langfuse-up    # → UI :3100
+```
+
+可选依赖分组（`backend/pyproject.toml`）：`[obs]`（prometheus-client + langfuse）、`[eval]`（ragas）、`[storage]`（S3/MinIO）。
+
+| 服务 | 地址 | 备注 |
+|---|---|---|
+| API / OpenAPI | http://127.0.0.1:8000/docs | |
+| 前端（Vite 开发） | http://127.0.0.1:5173 | |
+| Prometheus | http://127.0.0.1:9090 | `make prometheus-up` |
+| Grafana | http://127.0.0.1:3000 | `admin` / `drscreen` |
+| Langfuse | http://127.0.0.1:3100 | `make langfuse-up`；独立 compose |
 
 ---
 
@@ -269,18 +343,19 @@ docker compose -f deploy/docker-compose.yml up -d --build
 
 | PRD 需求 | 实现位置 |
 |---|---|
-| FR-1 影像接入与预处理 | `app/imaging/preprocess.py` |
+| FR-1 影像接入与预处理 | `app/imaging/preprocess.py`；影像落盘/对象存储 `app/core/storage.py` |
 | FR-2 图像质量评估 + 重拍工单 | `app/iqa/assessor.py`、`app/api/v1/endpoints/orders.py::upload_image` |
 | FR-3 病灶检测与分割 | `app/ai/service.py`（`Detector` / `Segmenter`） |
 | FR-4 分级与 4:2:1 规则 | `app/grading/rules.py`、`app/grading/decision.py` |
 | FR-5 结构化报告与引用 | `app/report/service.py`、`app/rag/generator.py` |
-| FR-6 RAG 知识中枢 | `app/rag/{corpus,store,generator,safety,service}.py`、`app/rag/vectorstore/`（向量库） |
+| FR-6 RAG 知识中枢 | `app/rag/{corpus,store,generator,safety,service}.py`、`app/rag/vectorstore/`；评测 `app/rag/eval_ragas.py`；追踪 `app/core/langfuse_tracing.py` |
 | FR-7 复核工作流与签名 | `app/workflow/service.py` |
 | FR-8 随访管理 | `app/followup/service.py`（间隔规则）、`app/followup/reminder.py`（失访预警）、`app/followup/notify.py`（发送留痕）、`app/workers/scheduler.py`（定时触发） |
-| FR-9 质控与运营 | `app/quality/service.py` |
+| FR-9 质控与运营 | `app/quality/service.py`；Prometheus `app/api/v1/endpoints/metrics.py` |
 | FR-10 合规与审计 | `app/audit/service.py`、`app/core/security.py`、`app/core/totp.py` + `app/core/twofactor.py`（二次验证 FR-10-05） |
 | FR-11 集成（DICOM/HL7/FHIR） | `app/integration/pacs.py`（协议）、`app/integration/scp.py`（C-STORE SCP）、`app/integration/cfind.py`（C-FIND 工作列表）、`app/integration/wiring.py`（业务接线）、`app/integration/adapters.py`（ORU 回写 / FHIR / EMPI 适配器）、`app/core/empi.py`（统一患者主索引） |
 | FR-12 3D 可视化 | `app/three/mapping.py`、`frontend/src/three/Eyeball3D.tsx` |
+| 患者端报告 H5 | `frontend/src/pages/PatientReportPage.tsx`；令牌 API `app/api/v1/endpoints/patient.py`；鉴权取图 `GET /orders/{id}/images/{id}/content` |
 
 ---
 
@@ -305,7 +380,13 @@ docker compose -f deploy/docker-compose.yml up -d --build
   与 DICOM tag 用法差异很大，`HL7_FIELD_POSITIONS` 大概率要按对方调整。
   另：FHIR 侧只有资源构造层，未对接真实 FHIR 服务器。
 - **患者端 H5**已在本仓库落地：`/patient/report?token=...`（通俗版报告 + 溯源校验 + 患教问答）。外接院方既有小程序时，同一套令牌 API 可复用。
-- **对象存储**：未配 `DR_S3_*` 时走本地盘；配齐后影像 URI 为 `s3://…`（MinIO / S3），见 `app/core/storage.py`。需 `pip install 'dr-screen-backend[storage]'`。
+  影像展示走 **`content_url` + Bearer**（`GET /orders/{order_id}/images/{image_id}/content`），
+  **禁止**把 `storage_uri`（`local://` / `s3://` / 绝对路径）直接塞进 `<img>`。
+- **对象存储**：未配齐 `DR_S3_*` 时走 `DR_STORAGE_ROOT` 本地盘；三项都配齐后 URI 为 `s3://…`（MinIO / S3），
+  见 `app/core/storage.py` 与 `.env.example`。需 `pip install 'dr-screen-backend[storage]'`。
+  本地 MinIO：`docker compose -f deploy/docker-compose.yml --profile obs up -d`（见 `.env.example`）。
+- **可观测性已接线**：自建 Langfuse（RAG trace）、Prometheus 抓取 + Grafana Explore；
+  **尚未**预置业务 Dashboard / 告警规则，也未与院内统一监控平台对接。
 - **真实设备的免散瞳拍摄 SOP**需按最终硬件规格校准 `app/imaging/preprocess.py` 中的视盘定位阈值。
 
 ---

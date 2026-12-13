@@ -1,6 +1,8 @@
 .PHONY: help install dev seed knowledge test ci start start-docker stop stop-docker lint format api web check docker-build docker-up docker-down clean \
 	weights datasets evaluate register promote registry \
 	kb-validate kb-governance kb-due kb-snapshot kb-export rag-eval \
+	langfuse-up langfuse-down langfuse-logs \
+	prometheus-up prometheus-down \
 	migrate migrate-status migrate-check migrate-new migrate-downgrade migrate-sql \
 	vectors-status vectors-check vectors-sync vectors-prune test-vector-integration
 
@@ -91,6 +93,21 @@ kb-export: ## 导出当前索引为语料基线（make kb-export OUT=knowledge/e
 
 rag-eval: ## 用 RAGAS 评测当前 RAG（make rag-eval；需 pip install -e ".[eval]"）
 	cd backend && DR_KB_ROOT=$${DR_KB_ROOT:-$(CURDIR)/knowledge} DR_STORAGE_ROOT=$${DR_STORAGE_ROOT:-$(CURDIR)/data} DR_DATABASE_URL=$${DR_DATABASE_URL:-sqlite:///$(CURDIR)/backend/drscreen-ragas.db} .venv/bin/python -m app.rag.eval_ragas $(ARGS)
+
+langfuse-up: ## 启动自建 Langfuse（UI http://127.0.0.1:3100）
+	docker compose -f deploy/docker-compose.langfuse.yml up -d
+
+langfuse-down: ## 停止自建 Langfuse（保留数据卷）
+	docker compose -f deploy/docker-compose.langfuse.yml down
+
+langfuse-logs: ## 查看 Langfuse web 日志
+	docker compose -f deploy/docker-compose.langfuse.yml logs -f langfuse-web
+
+prometheus-up: ## 启动 Prometheus + Grafana（UI :9090 / :3000）
+	docker compose -f deploy/docker-compose.yml up -d prometheus grafana
+
+prometheus-down: ## 停止 Prometheus + Grafana
+	docker compose -f deploy/docker-compose.yml stop prometheus grafana
 
 # ---------- 数据库迁移（Alembic） ----------
 

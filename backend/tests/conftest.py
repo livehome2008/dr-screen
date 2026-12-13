@@ -104,6 +104,8 @@ os.environ["DR_QUEUE_NAMESPACE"] = f"dr:test:{_XDIST_WORKER}" if _XDIST_WORKER e
 # 「mock 返回 False 时接口返回 401」，那就什么都测不到了。
 # 降成本因子是**真跑 bcrypt**，只是跑得便宜。
 os.environ["DR_BCRYPT_ROUNDS"] = "4"
+# 测试不打 Langfuse（避免连本机 3100 拖慢 / 污染自建数据）。
+os.environ["DR_LANGFUSE_ENABLED"] = "false"
 
 # 迁移时关掉 SQLite 的 fsync。
 #

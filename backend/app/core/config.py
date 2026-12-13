@@ -136,6 +136,15 @@ class Settings(BaseSettings):
     llm_seed: int = 42
     rag_min_relevance: float = 0.35
 
+    # ---------- Langfuse（RAG / LLM 追踪，仅自建）----------
+    # 默认指向本机 Docker 自建实例（deploy/docker-compose.langfuse.yml）。
+    # 未装 langfuse 包或上报失败都不会阻断问答/报告主链路。
+    # 容器内 API 访问请改成 http://langfuse-web:3000（需加入同一 compose 网络）。
+    langfuse_enabled: bool = True
+    langfuse_public_key: str = "pk-lf-dr-screen-local"
+    langfuse_secret_key: str = "sk-lf-dr-screen-local-secret"
+    langfuse_host: str = "http://127.0.0.1:3100"
+
     # ---------- 向量存储（可插拔后端）----------
     # memory  = 进程内，零依赖回退（默认）
     # pgvector= PostgreSQL + pgvector 扩展（知识库与业务同库，过滤下推走 SQL）

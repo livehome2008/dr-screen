@@ -94,19 +94,47 @@ class LLMClient:
             return False
 
     def _chat(self, messages: list[dict[str, str]], max_tokens: int = 800) -> str:
-        with self._client(timeout=60.0) as client:
-            resp = client.post(
-                f"{self.base_url}/chat/completions",
-                json={
-                    "model": self.model,
-                    "messages": messages,
-                    "temperature": settings.llm_temperature,
-                    "seed": settings.llm_seed,
-                    "max_tokens": max_tokens,
-                },
+        from app.core import langfuse_tracing as lf
+
+        params = {
+            "temperature": settings.llm_temperature,
+            "seed": settings.llm_seed,
+            "max_tokens": max_tokens,
+        }
+        try:
+            with self._client(timeout=60.0) as client:
+                resp = client.post(
+                    f"{self.base_url}/chat/completions",
+                    json={
+                        "model": self.model,
+                        "messages": messages,
+                        **params,
+                    },
+                )
+            resp.raise_for_status()
+            content = resp.json()["choices"][0]["message"]["content"]
+        except Exception as exc:
+            lf.record_generation(
+                name="llm.chat",
+                model=self.model,
+                messages=messages,
+                output=None,
+                metadata={"base_url": self.base_url},
+                model_parameters=params,
+                level="ERROR",
+                status_message=str(exc),
             )
-        resp.raise_for_status()
-        return resp.json()["choices"][0]["message"]["content"]
+            raise
+
+        lf.record_generation(
+            name="llm.chat",
+            model=self.model,
+            messages=messages,
+            output=content,
+            metadata={"base_url": self.base_url},
+            model_parameters=params,
+        )
+        return content
 
     def generate(
         self,
@@ -255,60 +283,90 @@ class RAGService:
         doctor_opinion: str | None = None,
         use_llm: bool = True,
     ) -> dict[str, Any]:
-        citations, _ = self.retrieve_report_evidence(
-            dr_grade=dr_grade,
-            dme_level=dme_level,
-            population=population,
-            has_nv=has_nv,
-            has_irma=has_irma,
-        )
-        summary = (
-            f"AI 辅助分级结果为{GRADE_TEXT.get(dr_grade, grade_label)}，置信度 {confidence:.2f}。"
-        )
-        structured = {
-            "dr_grade": dr_grade,
-            "grade_label": GRADE_TEXT.get(dr_grade, grade_label),
-            "dme_label": DME_TEXT.get(dme_level, dme_level),
-            "quality_label": quality_label,
-            "lesion_text": lesion_text,
-            "evidence_text": evidence_text,
-            "doctor_opinion": doctor_opinion or "（待医师填写）",
-            "model_version": model_version,
-            "kb_version": kb_version,
-            "summary_line": summary,
-            "advice": self._advice_text(dr_grade, dme_level, citations),
-        }
-        out: GeneratorOutput = generate_report_text(
-            structured=structured,
-            citations=citations,
-            llm_client=self.llm if use_llm else None,
-            use_llm=use_llm,
-        )
-        # 患者版（来自已审核患教知识 K7）
-        patient_edu = [c.snippet for c in citations if c.domain == "K7" and c.snippet]
-        patient_text = build_patient_text(
-            grade_label=GRADE_TEXT.get(dr_grade, grade_label),
-            dme_label=DME_TEXT.get(dme_level, dme_level),
-            advice=structured["advice"],
-            patient_knowledge=patient_edu[:1],
-        )
-        sections = out.text
-        return {
-            "summary_line": summary,
-            "sections": {
-                "raw": sections,
-                "advice": structured["advice"],
-                "patient": patient_text,
-                "structured": structured,
+        from app.core import langfuse_tracing as lf
+
+        with lf.trace(
+            name="rag.build_report",
+            metadata={
+                "dr_grade": dr_grade,
+                "dme_level": dme_level,
+                "population": population,
+                "use_llm": use_llm,
+                "kb_version": kb_version,
+                "model_version": model_version,
             },
-            "citations": [c.to_dict() for c in citations],
-            "generator": out.generator,
-            "degraded": out.degraded,
-            "confidence": out.confidence,
-            "warnings": out.warnings,
-            "advice_text": structured["advice"],
-            "patient_text": patient_text,
-        }
+            tags=["rag", "report"],
+            input={"dr_grade": dr_grade, "dme_level": dme_level},
+        ) as tr:
+            retrieve_span = tr.span(
+                name="retrieve_report_evidence",
+                input={"dr_grade": dr_grade, "dme_level": dme_level},
+            )
+            citations, entry_ids = self.retrieve_report_evidence(
+                dr_grade=dr_grade,
+                dme_level=dme_level,
+                population=population,
+                has_nv=has_nv,
+                has_irma=has_irma,
+            )
+            retrieve_span.end(output={"entry_ids": entry_ids, "n": len(citations)})
+
+            summary = (
+                f"AI 辅助分级结果为{GRADE_TEXT.get(dr_grade, grade_label)}，置信度 {confidence:.2f}。"
+            )
+            structured = {
+                "dr_grade": dr_grade,
+                "grade_label": GRADE_TEXT.get(dr_grade, grade_label),
+                "dme_label": DME_TEXT.get(dme_level, dme_level),
+                "quality_label": quality_label,
+                "lesion_text": lesion_text,
+                "evidence_text": evidence_text,
+                "doctor_opinion": doctor_opinion or "（待医师填写）",
+                "model_version": model_version,
+                "kb_version": kb_version,
+                "summary_line": summary,
+                "advice": self._advice_text(dr_grade, dme_level, citations),
+            }
+            out: GeneratorOutput = generate_report_text(
+                structured=structured,
+                citations=citations,
+                llm_client=self.llm if use_llm else None,
+                use_llm=use_llm,
+            )
+            # 患者版（来自已审核患教知识 K7）
+            patient_edu = [c.snippet for c in citations if c.domain == "K7" and c.snippet]
+            patient_text = build_patient_text(
+                grade_label=GRADE_TEXT.get(dr_grade, grade_label),
+                dme_label=DME_TEXT.get(dme_level, dme_level),
+                advice=structured["advice"],
+                patient_knowledge=patient_edu[:1],
+            )
+            sections = out.text
+            result = {
+                "summary_line": summary,
+                "sections": {
+                    "raw": sections,
+                    "advice": structured["advice"],
+                    "patient": patient_text,
+                    "structured": structured,
+                },
+                "citations": [c.to_dict() for c in citations],
+                "generator": out.generator,
+                "degraded": out.degraded,
+                "confidence": out.confidence,
+                "warnings": out.warnings,
+                "advice_text": structured["advice"],
+                "patient_text": patient_text,
+                "trace_id": tr.id,
+            }
+            tr.update(
+                output={
+                    "generator": out.generator,
+                    "degraded": out.degraded,
+                    "n_citations": len(citations),
+                }
+            )
+            return result
 
     def _advice_text(self, dr_grade: int, dme_level: str, citations: list[Citation]) -> str:
         """随访建议文本，数值来自引用条目（FR-8-01 间隔不硬编码）。"""
@@ -336,9 +394,54 @@ class RAGService:
 
         `include_contexts=True` 时额外返回压缩后的 `contexts` 列表，
         供 RAGAS 等评测使用（HTTP `/ask` 默认不带，避免泄漏长文本）。
+
+        若启用 Langfuse，返回体的 `trace_id` 为上报的 trace id。
         """
+        from app.core import langfuse_tracing as lf
+
+        with lf.trace(
+            name="rag.ask",
+            session_id=order_id,
+            metadata={
+                "audience": audience,
+                "population": population,
+                "use_llm": use_llm,
+                "order_id": order_id,
+            },
+            tags=["rag", "ask", audience],
+            input={"question": question},
+        ) as tr:
+            result = self._ask_inner(
+                question=question,
+                audience=audience,
+                population=population,
+                use_llm=use_llm,
+                include_contexts=include_contexts,
+                trace_id=tr.id,
+                lf_trace=tr,
+            )
+            tr.update(
+                output={
+                    "refused": result.get("refused"),
+                    "generator": result.get("generator"),
+                    "confidence": result.get("confidence"),
+                    "n_citations": len(result.get("citations") or []),
+                }
+            )
+            return result
+
+    def _ask_inner(
+        self,
+        *,
+        question: str,
+        audience: str,
+        population: str | None,
+        use_llm: bool,
+        include_contexts: bool,
+        trace_id: str | None,
+        lf_trace: Any,
+    ) -> dict[str, Any]:
         decision: SafetyDecision = classify_intent(question, audience)
-        trace_id = None
 
         def _pack(payload: dict[str, Any], contexts: list[str] | None = None) -> dict[str, Any]:
             if include_contexts:
@@ -362,12 +465,22 @@ class RAGService:
         access = "patient" if audience == "patient" else "doctor"
         # 患者侧仅检索患教域 K7，避免混入医生域内容
         domains = ["K7"] if audience == "patient" else None
+        retrieve_span = lf_trace.span(
+            name="retrieve",
+            input={"question": question, "domains": domains, "access": access},
+        )
         hits = knowledge_index.search(
             question,
             domains=domains,
             access_level=access,
             population=population,
             top_k=settings.rerank_top_k,
+        )
+        retrieve_span.end(
+            output={
+                "n_hits": len(hits),
+                "entry_ids": [e.id for e, _ in hits],
+            }
         )
         if not hits:
             return _pack(

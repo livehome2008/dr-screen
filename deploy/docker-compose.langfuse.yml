@@ -1,0 +1,160 @@
+# Langfuse 自建（与主栈隔离，避免与 Grafana:3000 / 业务 Redis/Postgres 抢端口）。
+#
+# 启动：
+#   docker compose -f deploy/docker-compose.langfuse.yml up -d
+#   # 或 make langfuse-up
+#
+# UI：http://127.0.0.1:3100
+# 默认账号：admin@dr-screen.local / drscreen
+# 预置 API Key（已写入 .env.example）：
+#   pk-lf-dr-screen-local / sk-lf-dr-screen-local-secret
+#
+# 本栈**只连本机 Langfuse**，TELEMETRY_ENABLED=false，不上报云端。
+
+name: dr-screen-langfuse
+
+x-langfuse-worker-env: &langfuse-worker-env
+  NEXTAUTH_URL: http://localhost:3100
+  DATABASE_URL: postgresql://langfuse:langfuse@langfuse-postgres:5432/langfuse
+  SALT: drscreen-langfuse-salt
+  ENCRYPTION_KEY: "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+  TELEMETRY_ENABLED: "false"
+  LANGFUSE_ENABLE_EXPERIMENTAL_FEATURES: "false"
+  CLICKHOUSE_MIGRATION_URL: clickhouse://langfuse-clickhouse:9000
+  CLICKHOUSE_URL: http://langfuse-clickhouse:8123
+  CLICKHOUSE_USER: langfuse
+  CLICKHOUSE_PASSWORD: langfuse
+  CLICKHOUSE_CLUSTER_ENABLED: "false"
+  LANGFUSE_S3_EVENT_UPLOAD_BUCKET: langfuse
+  LANGFUSE_S3_EVENT_UPLOAD_REGION: auto
+  LANGFUSE_S3_EVENT_UPLOAD_ACCESS_KEY_ID: minio
+  LANGFUSE_S3_EVENT_UPLOAD_SECRET_ACCESS_KEY: miniosecret
+  LANGFUSE_S3_EVENT_UPLOAD_ENDPOINT: http://langfuse-minio:9000
+  LANGFUSE_S3_EVENT_UPLOAD_FORCE_PATH_STYLE: "true"
+  LANGFUSE_S3_EVENT_UPLOAD_PREFIX: events/
+  LANGFUSE_S3_MEDIA_UPLOAD_BUCKET: langfuse
+  LANGFUSE_S3_MEDIA_UPLOAD_REGION: auto
+  LANGFUSE_S3_MEDIA_UPLOAD_ACCESS_KEY_ID: minio
+  LANGFUSE_S3_MEDIA_UPLOAD_SECRET_ACCESS_KEY: miniosecret
+  LANGFUSE_S3_MEDIA_UPLOAD_ENDPOINT: http://langfuse-minio:9000
+  LANGFUSE_S3_MEDIA_UPLOAD_FORCE_PATH_STYLE: "true"
+  LANGFUSE_S3_MEDIA_UPLOAD_PREFIX: media/
+  REDIS_HOST: langfuse-redis
+  REDIS_PORT: "6379"
+  REDIS_AUTH: langfuseredis
+
+services:
+  langfuse-worker:
+    image: langfuse/langfuse-worker:3
+    container_name: dr-screen-langfuse-worker
+    restart: unless-stopped
+    depends_on:
+      langfuse-postgres:
+        condition: service_healthy
+      langfuse-minio:
+        condition: service_started
+      langfuse-redis:
+        condition: service_healthy
+      langfuse-clickhouse:
+        condition: service_healthy
+    environment:
+      <<: *langfuse-worker-env
+
+  langfuse-web:
+    image: langfuse/langfuse:3
+    container_name: dr-screen-langfuse-web
+    restart: unless-stopped
+    depends_on:
+      langfuse-postgres:
+        condition: service_healthy
+      langfuse-minio:
+        condition: service_started
+      langfuse-redis:
+        condition: service_healthy
+      langfuse-clickhouse:
+        condition: service_healthy
+    ports:
+      # 避开主栈 Grafana 的 3000
+      - "3100:3000"
+    environment:
+      <<: *langfuse-worker-env
+      NEXTAUTH_SECRET: drscreen-langfuse-nextauth-secret
+      # 浏览器访问媒体用宿主机映射端口（避开主栈 Prometheus:9090）
+      LANGFUSE_S3_MEDIA_UPLOAD_ENDPOINT: http://127.0.0.1:9190
+      LANGFUSE_S3_MEDIA_UPLOAD_INTERNAL_ENDPOINT: http://langfuse-minio:9000
+      LANGFUSE_INIT_ORG_ID: dr-screen
+      LANGFUSE_INIT_ORG_NAME: DR-Screen
+      LANGFUSE_INIT_PROJECT_ID: dr-screen
+      LANGFUSE_INIT_PROJECT_NAME: DR-Screen
+      LANGFUSE_INIT_PROJECT_PUBLIC_KEY: pk-lf-dr-screen-local
+      LANGFUSE_INIT_PROJECT_SECRET_KEY: sk-lf-dr-screen-local-secret
+      LANGFUSE_INIT_USER_EMAIL: admin@dr-screen.local
+      LANGFUSE_INIT_USER_NAME: admin
+      LANGFUSE_INIT_USER_PASSWORD: drscreen
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:3000/api/public/health"]
+      interval: 15s
+      timeout: 5s
+      retries: 20
+      start_period: 40s
+
+  langfuse-clickhouse:
+    image: clickhouse/clickhouse-server:24.8-alpine
+    container_name: dr-screen-langfuse-clickhouse
+    restart: unless-stopped
+    environment:
+      CLICKHOUSE_DB: default
+      CLICKHOUSE_USER: langfuse
+      CLICKHOUSE_PASSWORD: langfuse
+    volumes:
+      - langfuse_clickhouse_data:/var/lib/clickhouse
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:8123/ping || exit 1"]
+      interval: 5s
+      timeout: 5s
+      retries: 12
+      start_period: 10s
+
+  # 轻量 S3 兼容桩（本机已有镜像；Docker Hub 拉不到 minio/minio 时用这个）。
+  # 仅供 Langfuse 事件/媒体落盘，不是业务对象存储。
+  langfuse-minio:
+    image: marwis/langfuse-s3-stub:1
+    container_name: dr-screen-langfuse-minio
+    restart: unless-stopped
+    ports:
+      # 避开主栈 Prometheus 的 9090
+      - "9190:9000"
+    volumes:
+      - langfuse_minio_data:/data
+
+  langfuse-redis:
+    image: redis:7-alpine
+    container_name: dr-screen-langfuse-redis
+    restart: unless-stopped
+    command: ["redis-server", "--requirepass", "langfuseredis", "--maxmemory-policy", "noeviction"]
+    healthcheck:
+      test: ["CMD", "redis-cli", "-a", "langfuseredis", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  langfuse-postgres:
+    image: postgres:16-alpine
+    container_name: dr-screen-langfuse-postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: langfuse
+      POSTGRES_PASSWORD: langfuse
+      POSTGRES_DB: langfuse
+    volumes:
+      - langfuse_postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U langfuse -d langfuse"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+volumes:
+  langfuse_postgres_data:
+  langfuse_clickhouse_data:
+  langfuse_minio_data:

@@ -69,6 +69,14 @@ def health(db: Session = Depends(get_db)) -> HealthOut:
     )
 
 
+@router.get("/health/langfuse", response_model=dict[str, Any])
+def langfuse_health() -> dict[str, Any]:
+    """Langfuse RAG/LLM 追踪状态（诊断用，不塞进存活探针）。"""
+    from app.core import langfuse_tracing as lf
+
+    return lf.status()
+
+
 @router.get("/health/pacs", response_model=dict[str, Any])
 def pacs_health() -> dict[str, Any]:
     """PACS 集成服务状态。

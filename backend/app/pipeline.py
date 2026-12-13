@@ -80,6 +80,16 @@ class InferencePipeline:
         decision["segmentation"] = segmentation
         decision["detector_info"] = det_info
 
+        try:
+            from app.api.v1.endpoints.metrics import observe_inference
+
+            observe_inference(
+                engine=str(grade_info.get("engine") or decision.get("engine") or "unknown"),
+                latency_ms=latency,
+            )
+        except Exception:
+            pass
+
         return PipelineResult(
             ok=True,
             blocked=False,

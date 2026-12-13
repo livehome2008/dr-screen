@@ -264,9 +264,10 @@ class TestMetrics:
         else:
             assert "application/json" in r.headers["content-type"]
 
-    def test_metrics_requires_auth(self, client):
+    def test_metrics_allows_prometheus_scrape_without_auth(self, client):
+        """Prometheus 抓取不能带 Bearer —— `/metrics` 必须匿名可访问。"""
         r = client.get("/api/v1/metrics")
-        assert r.status_code in (401, 403)
+        assert r.status_code == 200
 
     def test_metrics_json_fallback_has_expected_keys(self, client, admin_auth):
         """**降级模式必须提供可用的替代指标**。

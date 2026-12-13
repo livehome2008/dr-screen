@@ -59,9 +59,12 @@ rag = [
 llm = [
     "openai>=1.30",
 ]
-# 可观测性
+# 可观测性（Prometheus 指标 + Langfuse RAG/LLM 追踪）
 obs = [
     "prometheus-client>=0.20",
+    # Langfuse v2：本仓 LLM 走 httpx，用显式 trace/span/generation API。
+    # v3+ 切到 OpenTelemetry，API 不兼容，故锁 <3。
+    "langfuse>=2.60,<3",
 ]
 # 对象存储（S3 / MinIO）。未安装时只能走本地盘；
 # 配了 DR_S3_ENDPOINT 却没装这个包会在启动时明确报错。
